@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Fix: SSH tabs keep their connection after a reload with newer tmux versions
+
 ## 0.3.0
 
 - Tabs: open local shells and SSH connections side by side, close with ×
