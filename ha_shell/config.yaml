@@ -1,7 +1,7 @@
 name: HA Shell
-version: "0.1.0"
+version: "0.2.0"
 slug: ha_shell
-description: Web terminal for desktop and mobile (touch key bar), custom CSS and saved SSH connections
+description: Web terminal for desktop and mobile (touch key bar), settings menu with themes and saved SSH connections
 url: https://github.com/Bluehwald/ha-shell
 arch:
   - aarch64
@@ -11,6 +11,7 @@ ingress: true
 ingress_port: 7681
 panel_icon: mdi:console-line
 panel_title: HA Shell
+panel_admin: true
 hassio_api: true
 hassio_role: manager
 homeassistant_api: true
@@ -21,16 +22,3 @@ map:
   - media:rw
   - ssl:ro
   - backup:rw
-options:
-  layout: auto
-  keys: "ESC TAB CTRL ALT LEFT DOWN UP RIGHT HOME END PGUP PGDN | - / ~"
-  connections: []
-schema:
-  layout: list(auto|mobile|desktop)
-  keys: str
-  connections:
-    - name: str
-      host: str
-      user: str?
-      port: port?
-      identity_file: str?

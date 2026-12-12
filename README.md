@@ -1,7 +1,7 @@
 # HA Shell for Home Assistant
 
 A web terminal add-on for desktop and mobile: on touch devices a Termux-style key bar (Esc, Tab, sticky Ctrl/Alt,
-arrows…), working Copy/Paste on mobile, a custom stylesheet and saved SSH connections in a
+arrows…), long-press selection, and a settings menu for themes, keys and saved SSH connections in a
 dropdown.
 
 ## Install

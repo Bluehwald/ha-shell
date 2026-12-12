@@ -1,7 +1,7 @@
 #!/bin/bash
-# Started by ttyd for every browser session.
-# $1 (from the page URL ?arg=N) is the index of a saved connection; empty = local shell.
-CONN_FILE="${HS_CONN_FILE:-/run/ha-shell/connections.json}"
+# Started by the server for every terminal session.
+# $1 is the index of a saved connection (from the page's dropdown); empty = local shell.
+SETTINGS="${HS_SETTINGS:-/config/settings.json}"
 export TERM=xterm-256color
 
 idx="${1:-}"
@@ -18,7 +18,7 @@ if [[ ! "${idx}" =~ ^[0-9]+$ ]]; then
     exit 1
 fi
 
-entry="$(jq -c --argjson i "${idx}" '.[$i] // empty' "${CONN_FILE}")"
+entry="$(jq -c --argjson i "${idx}" '(.connections // [])[$i] // empty' "${SETTINGS}" 2>/dev/null)"
 if [[ -z "${entry}" ]]; then
     printf 'Unknown connection #%s.\r\n' "${idx}"
     sleep 3

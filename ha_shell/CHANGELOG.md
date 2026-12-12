@@ -1,9 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+- Settings menu (⚙): SSH connections, live-preview colours and sizes, key bar editor, layout
+- Termux-style key bar: fixed rows, no scrolling
+- Long-press selection with handles and a Copy / All / Text bubble
+- Removed the Copy and Paste buttons (paste with the keyboard instead)
+- Replaced ttyd with a small built-in server; settings apply without a restart
+- Only accepts connections through Home Assistant Ingress
+- App options removed: settings now live in settings.json in the app config folder
+
 ## 0.1.0
 
-- Desktop layout hides touch controls (`layout` option), Ctrl+Shift+C/V
-- First version: ttyd-based terminal with a touch key bar (sticky Ctrl/Alt, arrows, Esc, Tab…)
-- Copy/paste buttons with a text view and a paste box as fallbacks
-- custom.css in the add-on config folder
-- Saved SSH connections in a dropdown (configured in the add-on options)
+- First version

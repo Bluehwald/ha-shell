@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
+<title>HA Shell</title>
+<link rel="stylesheet" href="static/vendor/xterm.css">
+<style>
+/* ---------- Defaults (the settings menu and custom.css override these) ---------- */
+:root {
+  --term-background: #000000;
+  --term-foreground: #e6e6e6;
+  --term-cursor: #e6e6e6;
+  --term-selection-background: #4a90d966;
+  --term-font-size: 14;
+  --term-font-family: "DejaVu Sans Mono", Menlo, Consolas, monospace;
+
+  --hs-bar-background: #000000;
+  --hs-bar-foreground: #ffffff;
+  --hs-key-background: transparent;
+  --hs-key-active: #4a90d9;
+  --hs-key-locked: #d9824a;
+  --hs-key-height: 40px;
+  --hs-key-font-size: 15px;
+  --hs-ui-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --hs-panel-background: #1c1c1c;
+  --hs-accent: #4a90d9;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: var(--term-background); }
+body { display: flex; flex-direction: column; font-family: var(--hs-ui-font); color: var(--hs-bar-foreground); }
+button { font-family: inherit; }
+
+#hs-top {
+  display: flex; gap: 6px; align-items: center; padding: 6px;
+  background: var(--hs-bar-background); flex: 0 0 auto;
+}
+#hs-conn {
+  flex: 1 1 auto; min-width: 0; height: 34px; font-size: 15px;
+  background: transparent; color: var(--hs-bar-foreground);
+  border: 1px solid #ffffff33; border-radius: 6px; padding: 0 8px;
+}
+#hs-conn option { background: var(--hs-panel-background); color: #eee; }
+.hs-btn {
+  height: 34px; min-width: 38px; padding: 0 10px; font-size: 17px;
+  background: transparent; color: var(--hs-bar-foreground);
+  border: 1px solid #ffffff33; border-radius: 6px;
+  -webkit-user-select: none; user-select: none; touch-action: manipulation;
+}
+.hs-btn:active { filter: brightness(1.6); }
+.hs-btn.primary { background: var(--hs-accent); border-color: var(--hs-accent); color: #fff; }
+
+#hs-term {
+  position: relative; isolation: isolate; flex: 1 1 auto; min-height: 0; padding: 4px 0 0 4px;
+  -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+}
+#hs-term .xterm { height: 100%; }
+
+/* Termux-style key bar: fixed grid, no scrolling */
+#hs-keys { flex: 0 0 auto; background: var(--hs-bar-background); padding: 2px 0; }
+.hs-keyrow { display: flex; }
+.hs-key {
+  flex: 1 1 0; min-width: 0; height: var(--hs-key-height); padding: 0;
+  font-size: var(--hs-key-font-size); font-weight: 600; letter-spacing: 0.04em;
+  background: var(--hs-key-background); color: var(--hs-bar-foreground);
+  border: none; border-radius: 6px; white-space: nowrap; overflow: hidden;
+  -webkit-user-select: none; user-select: none; touch-action: manipulation;
+}
+.hs-key:active { filter: brightness(1.8); background-color: #ffffff22; }
+.hs-key.once { color: var(--hs-key-active); }
+.hs-key.locked { color: var(--hs-key-locked); text-decoration: underline; }
+
+/* Desktop layout: no touch controls */
+body.hs-desktop #hs-keys, body.hs-desktop .hs-mobile-only { display: none !important; }
+
+/* Long-press selection */
+.hs-handle {
+  position: absolute; width: 22px; height: 22px; margin: 0; z-index: 20; display: none;
+  background: var(--hs-accent); border-radius: 50%; touch-action: none;
+}
+.hs-handle.start { border-top-right-radius: 0; }
+.hs-handle.end { border-top-left-radius: 0; }
+#hs-selbar {
+  position: absolute; z-index: 21; display: none; gap: 2px; padding: 3px;
+  background: var(--hs-panel-background); border-radius: 18px; box-shadow: 0 2px 10px #0009;
+}
+#hs-selbar button {
+  height: 34px; padding: 0 14px; font-size: 15px; border: none; border-radius: 16px;
+  background: transparent; color: #fff;
+}
+#hs-selbar button:active { background: #ffffff22; }
+
+/* Modals and settings */
+.hs-modal {
+  position: fixed; inset: 0; display: none; flex-direction: column; gap: 8px;
+  padding: 12px; background: rgba(0, 0, 0, 0.85); z-index: 30;
+}
+.hs-modal.open { display: flex; }
+.hs-modal textarea {
+  flex: 1 1 auto; width: 100%; font-family: var(--term-font-family); font-size: 13px;
+  background: var(--term-background); color: var(--term-foreground);
+  border: 1px solid #444; border-radius: 6px; padding: 8px;
+}
+.hs-row { display: flex; gap: 8px; justify-content: flex-end; }
+.hs-hint { font-size: 13px; opacity: 0.75; }
+
+#hs-settings {
+  position: fixed; z-index: 20; display: none; flex-direction: column;
+  left: 0; right: 0; top: 0; max-height: 62%;
+  background: var(--hs-panel-background); color: #eee; box-shadow: 0 4px 20px #000c;
+  font-size: 14px;
+}
+body.hs-desktop #hs-settings { left: auto; width: 420px; max-height: none; bottom: 0; }
+#hs-settings.open { display: flex; }
+#hs-settings header {
+  display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid #333; flex: 0 0 auto; overflow-x: auto;
+}
+#hs-settings header button {
+  background: transparent; color: #bbb; border: none; padding: 8px 10px; font-size: 14px;
+  border-radius: 6px; white-space: nowrap;
+}
+#hs-settings header button.active { background: #ffffff1a; color: #fff; }
+#hs-settings .hs-body { flex: 1 1 auto; overflow-y: auto; padding: 10px 12px; }
+#hs-settings section { display: none; flex-direction: column; gap: 10px; }
+#hs-settings section.active { display: flex; }
+#hs-settings footer {
+  display: flex; gap: 8px; justify-content: flex-end; padding: 8px; border-top: 1px solid #333; flex: 0 0 auto;
+}
+#hs-settings footer .hs-btn { color: #eee; font-size: 15px; }
+.hs-field { display: flex; align-items: center; gap: 8px; }
+.hs-field label { flex: 1 1 auto; }
+.hs-field input[type=color] { width: 46px; height: 32px; border: none; padding: 0; background: none; }
+.hs-field input[type=number] { width: 70px; }
+.hs-field input[type=text] { width: 180px; }
+.hs-field input, .hs-conn input, #hs-settings select, #hs-settings textarea {
+  background: #2a2a2a; color: #eee; border: 1px solid #444; border-radius: 6px; padding: 6px; font-size: 14px;
+}
+.hs-field .hs-reset { background: none; border: none; color: #999; font-size: 16px; width: 28px; }
+.hs-conn {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 8px;
+  border: 1px solid #333; border-radius: 8px;
+}
+.hs-conn input { width: 100%; min-width: 0; }
+.hs-conn .hs-del { grid-column: 1 / -1; justify-self: end; color: #f88; border-color: #f884; }
+#hs-keys-edit, #hs-pubkey {
+  width: 100%; min-height: 90px; font-family: var(--term-font-family); font-size: 13px;
+}
+#hs-settings-error { color: #f88; font-size: 13px; }
+
+#hs-toast {
+  position: fixed; left: 50%; bottom: 110px; transform: translateX(-50%);
+  background: var(--hs-panel-background); color: #fff;
+  padding: 8px 14px; border-radius: 16px; font-size: 14px;
+  opacity: 0; transition: opacity 0.2s; pointer-events: none; z-index: 40;
+}
+#hs-toast.show { opacity: 0.95; }
+</style>
+<!-- Advanced styling: custom.css in the app's config folder (loaded last). -->
+<link rel="stylesheet" href="custom.css">
+</head>
+<body>
+<div id="hs-top">
+  <select id="hs-conn" aria-label="Connection"></select>
+  <button class="hs-btn" id="hs-reconnect" title="Reconnect">⟳</button>
+  <button class="hs-btn hs-mobile-only" id="hs-kbd" title="Show keyboard">⌨</button>
+  <button class="hs-btn" id="hs-gear" title="Settings">⚙</button>
+</div>
+<div id="hs-term">
+  <div class="hs-handle start" id="hs-h-start"></div>
+  <div class="hs-handle end" id="hs-h-end"></div>
+  <div id="hs-selbar">
+    <button id="hs-sel-copy">Copy</button>
+    <button id="hs-sel-all">All</button>
+    <button id="hs-sel-text">Text</button>
+  </div>
+</div>
+<div id="hs-keys"></div>
+
+<div class="hs-modal" id="hs-textview">
+  <div class="hs-hint">Select text and copy it (long-press on mobile).</div>
+  <textarea id="hs-textview-area" readonly></textarea>
+  <div class="hs-row">
+    <button class="hs-btn" id="hs-textview-copyall">Copy all</button>
+    <button class="hs-btn" id="hs-textview-close">Close</button>
+  </div>
+</div>
+
+<div id="hs-settings">
+  <header>
+    <button data-tab="conn" class="active">Connections</button>
+    <button data-tab="look">Look</button>
+    <button data-tab="keys">Keys</button>
+    <button data-tab="general">General</button>
+  </header>
+  <div class="hs-body">
+    <section id="hs-tab-conn" class="active">
+      <div id="hs-conn-list"></div>
+      <button class="hs-btn" id="hs-conn-add">+ Add connection</button>
+      <div class="hs-hint">Key file: optional, a file in the app's <code>ssh</code> folder. Password login works too: ssh asks for it in the terminal.</div>
+      <div class="hs-hint">Public key to add to <code>~/.ssh/authorized_keys</code> on your machines:</div>
+      <textarea id="hs-pubkey" readonly></textarea>
+      <div class="hs-row"><button class="hs-btn" id="hs-pubkey-copy">Copy key</button></div>
+    </section>
+    <section id="hs-tab-look">
+      <div class="hs-hint">Changes show live behind this panel. ↺ resets a value.</div>
+      <div id="hs-look-fields"></div>
+      <div class="hs-row"><button class="hs-btn" id="hs-look-reset">Reset all</button></div>
+    </section>
+    <section id="hs-tab-keys">
+      <div class="hs-hint">One line per row, keys separated by spaces. Special keys:
+        ESC TAB CTRL ALT UP DOWN LEFT RIGHT HOME END PGUP PGDN DEL INS ENTER BKSP SPACE F1–F12.
+        Anything else is typed as-is.</div>
+      <textarea id="hs-keys-edit" spellcheck="false" autocapitalize="off"></textarea>
+      <div class="hs-row"><button class="hs-btn" id="hs-keys-reset">Termux default</button></div>
+    </section>
+    <section id="hs-tab-general">
+      <div class="hs-field">
+        <label for="hs-layout">Layout</label>
+        <select id="hs-layout">
+          <option value="auto">Auto (key bar on touch devices)</option>
+          <option value="mobile">Always mobile</option>
+          <option value="desktop">Always desktop</option>
+        </select>
+      </div>
+      <div class="hs-hint">Advanced styling: edit <code>custom.css</code> in the app's config folder
+        (<code>/addon_configs/…_ha_shell/</code>) and reload the page. Colours set in the Look tab take priority over the same variables in custom.css.</div>
+    </section>
+  </div>
+  <footer>
+    <span id="hs-settings-error"></span>
+    <button class="hs-btn" id="hs-settings-cancel">Cancel</button>
+    <button class="hs-btn primary" id="hs-settings-save">Save</button>
+  </footer>
+</div>
+
+<div id="hs-toast"></div>
+
+<script src="static/vendor/xterm.js"></script>
+<script src="static/vendor/addon-fit.js"></script>
+<script src="static/app.js"></script>
+</body>
+</html>
