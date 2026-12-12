@@ -1,0 +1,46 @@
+#!/bin/bash
+# Started by ttyd for every browser session.
+# $1 (from the page URL ?arg=N) is the index of a saved connection; empty = local shell.
+CONN_FILE="${HS_CONN_FILE:-/run/ha-shell/connections.json}"
+export TERM=xterm-256color
+
+idx="${1:-}"
+
+if [[ -z "${idx}" ]]; then
+    cd /homeassistant 2>/dev/null || cd ~
+    exec bash -l
+fi
+
+# Only accept an index into the saved list, never a free-form host.
+if [[ ! "${idx}" =~ ^[0-9]+$ ]]; then
+    printf 'Invalid connection id.\r\n'
+    sleep 3
+    exit 1
+fi
+
+entry="$(jq -c --argjson i "${idx}" '.[$i] // empty' "${CONN_FILE}")"
+if [[ -z "${entry}" ]]; then
+    printf 'Unknown connection #%s.\r\n' "${idx}"
+    sleep 3
+    exit 1
+fi
+
+get() { jq -r --arg k "$1" '.[$k] // "" | tostring' <<<"${entry}"; }
+name="$(get name)"
+host="$(get host)"
+user="$(get user)"
+port="$(get port)"
+identity="$(get identity_file)"
+
+args=(-o StrictHostKeyChecking=accept-new)
+[[ -n "${port}" ]] && args+=(-p "${port}")
+if [[ -n "${identity}" ]]; then
+    [[ "${identity}" == /* ]] || identity="/config/ssh/${identity}"
+    args+=(-i "${identity}")
+fi
+
+target="${host}"
+[[ -n "${user}" ]] && target="${user}@${host}"
+
+printf '\033[2mConnecting to %s (%s)…\033[0m\r\n' "${name}" "${target}"
+exec ssh "${args[@]}" -- "${target}"

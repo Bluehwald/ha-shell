@@ -1,0 +1,18 @@
+configuration:
+  layout:
+    name: Layout
+    description: >-
+      auto shows the touch key bar and Copy/Paste buttons only on touch devices; mobile and
+      desktop force one layout.
+  keys:
+    name: Key bar
+    description: >-
+      Space-separated keys shown at the bottom. Special keys: ESC TAB CTRL ALT LEFT DOWN UP
+      RIGHT HOME END PGUP PGDN DEL INS ENTER BKSP SPACE F1–F12. Anything else is typed as-is
+      (e.g. | - / ~).
+  connections:
+    name: Saved SSH connections
+    description: >-
+      Shown in the dropdown. Fields: name, host, user (optional), port (optional),
+      identity_file (optional, relative to the add-on's ssh folder). Stored only in Home
+      Assistant, never in the repository.

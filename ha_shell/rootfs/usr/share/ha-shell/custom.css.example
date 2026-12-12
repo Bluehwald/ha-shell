@@ -1,0 +1,35 @@
+/*
+ * HA Shell – custom stylesheet
+ * This file lives in the add-on config folder (/addon_configs/<id>_ha_shell/custom.css)
+ * and is NOT part of the git repository. Restart the add-on after editing it.
+ *
+ * Terminal colours/fonts are read from these variables (uncomment to change):
+ */
+:root {
+  /* --term-background: #282a36; */
+  /* --term-foreground: #f8f8f2; */
+  /* --term-cursor: #f8f8f2; */
+  /* --term-selection-background: rgba(68, 71, 90, 0.8); */
+  /* --term-font-size: 15; */
+  /* --term-font-family: "Fira Code", monospace; */
+
+  /* ANSI colours: --term-black, --term-red, --term-green, --term-yellow, --term-blue,
+     --term-magenta, --term-cyan, --term-white and --term-bright-black … --term-bright-white */
+
+  /* Bars and keys */
+  /* --hs-bar-background: #21222c; */
+  /* --hs-bar-foreground: #f8f8f2; */
+  /* --hs-key-background: #44475a; */
+  /* --hs-key-active: #6272a4; */   /* modifier armed for one key */
+  /* --hs-key-locked: #ffb86c; */   /* modifier locked (tapped twice) */
+  /* --hs-key-height: 48px; */
+  /* --hs-key-radius: 8px; */
+}
+
+/* Any other CSS works too, e.g. move the key bar to the top:
+#hs-keys { order: -1; }
+*/
+
+/* Or style single keys by name:
+#hs-keys .hs-key[data-key="ESC"] { background: #8b0000; }
+*/

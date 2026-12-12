@@ -1,0 +1,8 @@
+# Never commit personal settings or keys
+*.css.local
+custom.css
+connections.json
+options.json
+id_*
+known_hosts
+.DS_Store

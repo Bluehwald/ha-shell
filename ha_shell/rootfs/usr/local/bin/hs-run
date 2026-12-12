@@ -1,0 +1,35 @@
+#!/usr/bin/with-contenv bashio
+# HA Shell start script: prepares SSH keys, settings and the page, then starts ttyd.
+set -e
+
+SHARE=/usr/share/ha-shell
+RUN_DIR=/run/ha-shell
+mkdir -p "${RUN_DIR}" /config/ssh
+chmod 700 /config/ssh
+
+# Persistent SSH folder (key, known_hosts, optional ssh config) lives in the
+# add-on config folder, never in the image or the git repo.
+ln -sfn /config/ssh /root/.ssh
+
+if [ ! -f /config/ssh/id_ed25519 ]; then
+    bashio::log.info "Generating SSH key /config/ssh/id_ed25519"
+    ssh-keygen -q -t ed25519 -N "" -C "ha-shell@homeassistant" -f /config/ssh/id_ed25519
+fi
+bashio::log.info "SSH public key (add it to ~/.ssh/authorized_keys on your targets):"
+bashio::log.info "$(cat /config/ssh/id_ed25519.pub)"
+
+if [ ! -f /config/custom.css ]; then
+    cp "${SHARE}/custom.css.example" /config/custom.css
+    bashio::log.info "Created /config/custom.css (edit it to restyle the terminal)"
+fi
+
+/usr/local/bin/hs-build-page /data/options.json /config/custom.css "${RUN_DIR}"
+
+bashio::log.info "Starting ttyd on port 7681 (ingress only)"
+exec ttyd \
+    --port 7681 \
+    --writable \
+    --url-arg \
+    --index "${RUN_DIR}/index.html" \
+    --ping-interval 30 \
+    /usr/local/bin/hs-launch
