@@ -108,11 +108,10 @@ button { font-family: inherit; }
 /* Desktop layout: no touch controls */
 body.hs-desktop #hs-keys, body.hs-desktop .hs-mobile-only { display: none !important; }
 
-/* Little height (landscape, keyboard open): smaller bars; hide the tab bar while typing */
+/* Little height (landscape, keyboard open): smaller bars */
 body.hs-compact { --hs-key-height: 32px; }
 body.hs-compact #hs-top { padding: 3px 6px; }
 body.hs-compact .hs-btn, body.hs-compact .hs-tab { height: 28px; }
-body.hs-compact.hs-kbd-open #hs-top { display: none; }
 
 /* Long-press selection */
 .hs-handle {

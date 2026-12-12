@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- Tab bar stays visible while the on-screen keyboard is open
+- Smooth touch scrolling with momentum; long-press needs half a second without moving
+- Scrolling (touch and mouse wheel) goes through the session's full history, also for output
+  that arrived in one burst; typing jumps back to the bottom
+- In full-screen programs (less, man, htop…) swiping sends arrow keys
+- "Text" view shows the session's complete history
+- The terminal background may be transparent (e.g. a gradient set in custom.css)
+
 ## 0.3.1
 
 - Fix: SSH tabs keep their connection after a reload with newer tmux versions

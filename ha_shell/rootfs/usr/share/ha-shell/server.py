@@ -223,6 +223,45 @@ async def list_sessions(_request):
     return web.json_response(sessions)
 
 
+async def session_history(request):
+    sid = request.match_info["sid"]
+    if not ID.match(sid):
+        raise web.HTTPBadRequest()
+    _, out = await tmux("capture-pane", "-p", "-J", "-S", "-10000", "-t", f"=hs-{sid}:")
+    return web.Response(text=out.rstrip("\n") + "\n", content_type="text/plain")
+
+
+class Scroller:
+    """Scrolls a session through tmux's own history (copy mode); typing leaves it again."""
+
+    def __init__(self, sid):
+        self.target = f"=hs-{sid}:"
+        self.copy = False
+        self.lock = asyncio.Lock()
+
+    async def scroll(self, lines):
+        async with self.lock:
+            _, out = await tmux("display-message", "-p", "-t", self.target,
+                                "#{alternate_on} #{pane_in_mode}")
+            alt, in_mode = (out.split() + ["0", "0"])[:2]
+            n = str(min(abs(lines), 500))
+            if alt == "1":  # full-screen program (less, man, htop…): arrow keys
+                await tmux("send-keys", "-t", self.target, "-N", n, "Up" if lines < 0 else "Down")
+            elif lines < 0:
+                if in_mode != "1":
+                    await tmux("copy-mode", "-e", "-t", self.target)
+                await tmux("send-keys", "-t", self.target, "-X", "-N", n, "scroll-up")
+                self.copy = True
+            elif in_mode == "1":
+                await tmux("send-keys", "-t", self.target, "-X", "-N", n, "scroll-down")
+
+    async def leave(self):
+        if self.copy:
+            self.copy = False
+            async with self.lock:
+                await tmux("send-keys", "-t", self.target, "-X", "cancel")
+
+
 async def close_session(request):
     sid = request.match_info["sid"]
     if not ID.match(sid):
@@ -286,6 +325,7 @@ async def terminal(request):
             await ws.send_bytes(b"0" + data)
 
     pump_task = asyncio.create_task(pump())
+    scroller = Scroller(sid)
     try:
         async for msg in ws:
             if msg.type not in (WSMsgType.TEXT, WSMsgType.BINARY):
@@ -293,7 +333,13 @@ async def terminal(request):
             raw = msg.data.encode() if msg.type == WSMsgType.TEXT else msg.data
             cmd, body = raw[:1], raw[1:]
             if cmd == b"0":
+                await scroller.leave()
                 os.write(fd, body)
+            elif cmd == b"2":
+                try:
+                    await scroller.scroll(int(json.loads(body)["scroll"]))
+                except (ValueError, KeyError, TypeError):
+                    pass
             elif cmd == b"1":
                 try:
                     size = json.loads(body)
@@ -332,6 +378,7 @@ def main():
     app.router.add_put("/api/settings", put_settings)
     app.router.add_get("/api/sessions", list_sessions)
     app.router.add_delete("/api/sessions/{sid}", close_session)
+    app.router.add_get("/api/sessions/{sid}/history", session_history)
     app.router.add_get("/ws", terminal)
     app.router.add_static("/static/", os.path.join(SHARE, "web"))
     web.run_app(app, port=PORT, print=None)

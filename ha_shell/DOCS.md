@@ -42,7 +42,10 @@ landscape the bars get more compact, and the tab bar hides while the keyboard is
 
 - **Ctrl / Alt** are sticky: tap once to arm them for the next key, tap again to lock them,
   and a third time to release them.
-- **Selecting text:** long-press a word to select it, then drag the handles (or keep your
+- **Scrolling:** swipe up or down; a quick flick keeps scrolling. You scroll through the
+  session's history (10,000 lines); typing anything jumps back to the bottom. In full-screen
+  programs like `less` or `htop`, swiping moves line by line.
+- **Selecting text:** hold your finger still for half a second on a word to select it.  then drag the handles (or keep your
   finger down and drag) to extend the selection. The bubble offers **Copy**, **All**, and
   **Text**, which opens the scrollback as plain text for native selection.
 - **Paste:** use your keyboard's clipboard or paste function.

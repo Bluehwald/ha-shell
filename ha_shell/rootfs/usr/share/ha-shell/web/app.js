@@ -155,17 +155,26 @@
   var maxHeight = { portrait: 0, landscape: 0 };
   function fitViewport() {
     var avail = window.innerHeight;
+    var shift = 0;
     try {
       var pw = window.parent;
       if (pw && pw !== window && window.frameElement && pw.visualViewport) {
+        // Visible part of our iframe: the keyboard may cover the bottom, and Home Assistant
+        // may scroll the iframe up when the keyboard opens. Keep everything inside that part.
         var fr = window.frameElement.getBoundingClientRect();
         var pv = pw.visualViewport;
-        var covered = fr.bottom - (pv.offsetTop + pv.height);
-        if (covered > 0) avail = Math.min(avail, fr.height - covered);
+        var visTop = Math.max(fr.top, pv.offsetTop);
+        var visBottom = Math.min(fr.bottom, pv.offsetTop + pv.height);
+        avail = Math.min(avail, visBottom - visTop);
+        shift = Math.max(0, visTop - fr.top);
       }
     } catch (e) { /* not same origin: use our own viewport only */ }
-    if (window.visualViewport) avail = Math.min(avail, window.visualViewport.height);
+    if (window.visualViewport) {
+      avail = Math.min(avail, window.visualViewport.height);
+      shift += window.visualViewport.offsetTop;
+    }
     avail = Math.max(120, Math.round(avail));
+    document.body.style.transform = shift ? 'translateY(' + Math.round(shift) + 'px)' : '';
 
     var orient = window.innerWidth > window.innerHeight ? 'landscape' : 'portrait';
     var full = window.innerHeight;
@@ -176,7 +185,7 @@
     document.body.style.height = avail + 'px';
     document.body.classList.toggle('hs-kbd-open', kbdOpen);
     document.body.classList.toggle('hs-compact', mobileLayout && (avail < 420 || orient === 'landscape'));
-    window.scrollTo(0, 0);
+    if (window.scrollY) window.scrollTo(0, 0);
     if (active) fitTab(active);
   }
   if (window.visualViewport) {
@@ -238,7 +247,7 @@
     var pane = document.createElement('div');
     pane.className = 'hs-pane';
     termHost.appendChild(pane);
-    var term = new Terminal({ cursorBlink: true, scrollback: 10000, allowProposedApi: true });
+    var term = new Terminal({ cursorBlink: true, scrollback: 10000, allowProposedApi: true, allowTransparency: true });
     var fit = new FitAddon.FitAddon();
     term.loadAddon(fit);
     term.open(pane);
@@ -531,6 +540,42 @@
   var anchor = null;   // word picked by the long-press, while growing
   var drag = null;     // 'start' | 'end' | 'grow'
   var lp = null;       // pending long-press
+  var LONG_PRESS_MS = 500, SLOP = 8;
+  // Own touch scrolling with momentum (xterm's is line-by-line and slow).
+  var scroller = { on: false, y: 0, acc: 0, samples: [], raf: 0 };
+  // Scrolling goes through tmux's history (the server switches to tmux copy mode),
+  // batched to one message per frame.
+  var pendingLines = 0, flushQueued = false;
+  function scrollLinesRemote(lines) {
+    if (!active || !active.connected || !lines) return;
+    pendingLines += lines;
+    if (flushQueued) return;
+    flushQueued = true;
+    requestAnimationFrame(function () {
+      flushQueued = false;
+      var n = pendingLines; pendingLines = 0;
+      if (n && active && active.connected) active.ws.send(enc.encode('2' + JSON.stringify({ scroll: n })));
+    });
+  }
+  function scrollByPixels(dy) {
+    if (!active) return;
+    var ch = geom().ch || 16;
+    scroller.acc += dy;
+    var lines = Math.trunc(scroller.acc / ch);
+    if (lines) { scroller.acc -= lines * ch; scrollLinesRemote(lines); }
+  }
+  function stopFling() { if (scroller.raf) cancelAnimationFrame(scroller.raf); scroller.raf = 0; }
+  function fling(v) { // v in px per ms, positive = towards newer lines
+    stopFling();
+    var last = performance.now();
+    var step = function (now) {
+      var dt = Math.min(48, now - last); last = now;
+      scrollByPixels(v * dt);
+      v *= Math.pow(0.95, dt / 16);
+      if (Math.abs(v) > 0.05) scroller.raf = requestAnimationFrame(step); else scroller.raf = 0;
+    };
+    scroller.raf = requestAnimationFrame(step);
+  }
 
   function geom() {
     var t = active.term;
@@ -603,11 +648,14 @@
       e.preventDefault(); e.stopPropagation();
       return;
     }
-    // Own the gesture: no browser long-press menu, no synthetic mouse events.
-    // xterm still receives the touch events and scrolls by itself.
+    // Own the gesture: no browser long-press menu, no synthetic mouse events, own scrolling.
     if (e.cancelable) e.preventDefault();
+    var wasFlinging = !!scroller.raf;
+    stopFling();
     var t = e.touches[0];
-    lp = { x: t.clientX, y: t.clientY, moved: false, fired: false };
+    scroller.on = false; scroller.y = t.clientY; scroller.acc = 0;
+    scroller.samples = [{ y: t.clientY, t: performance.now() }];
+    lp = { x: t.clientX, y: t.clientY, moved: false, fired: false, stopTap: wasFlinging };
     lp.timer = setTimeout(function () {
       lp.fired = true;
       var w = wordAt(cellAt(lp.x, lp.y));
@@ -616,7 +664,7 @@
       drag = 'grow';
       applySel();
       if (navigator.vibrate) { try { navigator.vibrate(15); } catch (err) { /* ignore */ } }
-    }, 450);
+    }, LONG_PRESS_MS);
   }, { capture: true, passive: false });
 
   termHost.addEventListener('touchmove', function (e) {
@@ -636,8 +684,18 @@
       applySel();
       return;
     }
-    if (lp && !lp.fired && (Math.abs(t.clientX - lp.x) > 10 || Math.abs(t.clientY - lp.y) > 10)) {
+    if (lp) e.stopPropagation(); // scrolling is ours, not xterm's
+    if (lp && !lp.fired && (Math.abs(t.clientX - lp.x) > SLOP || Math.abs(t.clientY - lp.y) > SLOP)) {
       lp.moved = true; clearTimeout(lp.timer);
+      scroller.on = true;
+    }
+    if (scroller.on) {
+      e.preventDefault(); e.stopPropagation(); // xterm must not scroll a second time
+      scrollByPixels(scroller.y - t.clientY);
+      scroller.y = t.clientY;
+      var now = performance.now();
+      scroller.samples.push({ y: t.clientY, t: now });
+      while (scroller.samples.length > 2 && now - scroller.samples[0].t > 100) scroller.samples.shift();
     }
   }, { capture: true, passive: false });
 
@@ -650,9 +708,17 @@
       placeSelUi();
       return;
     }
+    if (scroller.on) {
+      scroller.on = false;
+      var sm = scroller.samples, a = sm[0], z = sm[sm.length - 1];
+      if (z.t - a.t > 0 && performance.now() - z.t < 80) {
+        var v = (a.y - z.y) / (z.t - a.t);
+        if (Math.abs(v) > 0.3) fling(v);
+      }
+    }
     if (lp) {
       clearTimeout(lp.timer);
-      if (!lp.moved && !lp.fired && active) {
+      if (!lp.moved && !lp.fired && !lp.stopTap && active) {
         // A plain tap: clear a selection, otherwise focus the terminal (opens the keyboard).
         if (sel) clearSelection(); else active.term.focus();
       }
@@ -678,6 +744,17 @@
   });
   termHost.addEventListener('contextmenu', function (e) { if (sel || lp) e.preventDefault(); });
 
+  // Mouse wheel / touchpad (desktop): also scroll tmux's history.
+  var wheelAcc = 0;
+  termHost.addEventListener('wheel', function (e) {
+    if (!active) return;
+    e.preventDefault(); e.stopPropagation();
+    var ch = geom().ch || 16;
+    wheelAcc += e.deltaMode === 1 ? e.deltaY * ch : e.deltaMode === 2 ? e.deltaY * ch * active.term.rows : e.deltaY;
+    var lines = Math.trunc(wheelAcc / ch);
+    if (lines) { wheelAcc -= lines * ch; scrollLinesRemote(lines); }
+  }, { capture: true, passive: false });
+
   onTap($('hs-sel-copy'), function () {
     var s = active.term.getSelection();
     copyText(s).then(function (ok) { toast(ok ? 'Copied' : 'Copy failed'); });
@@ -688,10 +765,15 @@
     sel = { s: { c: 0, r: 0 }, e: { c: t.cols - 1, r: t.buffer.active.length - 1 } };
     applySel();
   });
-  onTap($('hs-sel-text'), function () {
+  onTap($('hs-sel-text'), async function () {
     clearSelection();
     var area = $('hs-textview-area');
-    area.value = bufferText(active.term);
+    var text = '';
+    try {
+      var r = await fetch(base + 'api/sessions/' + active.sid + '/history', { cache: 'no-store' });
+      if (r.ok) text = (await r.text()).replace(/\s+$/, '');
+    } catch (e) { /* fall back to what the browser has */ }
+    area.value = text || bufferText(active.term);
     $('hs-textview').classList.add('open');
     area.scrollTop = area.scrollHeight;
   });
