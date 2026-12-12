@@ -1,0 +1,85 @@
+#!/bin/bash
+# Runs inside a tmux session: the local shell, or ssh to a saved connection.
+# Usage: hs-session <connection id or empty>
+SETTINGS="${HS_SETTINGS:-/config/settings.json}"
+conn="$1"
+
+setting() { jq -r "$1 // empty" "${SETTINGS}" 2>/dev/null; }
+# "#rrggbb" -> "r;g;b" for 24-bit colour escapes
+rgb() {
+    local h="${1#\#}"
+    [[ "${h}" =~ ^[0-9a-fA-F]{6} ]] || h="$2"
+    printf '%d;%d;%d' "0x${h:0:2}" "0x${h:2:2}" "0x${h:4:2}"
+}
+
+input_rgb="$(rgb "$(setting '.theme["input-color"]')" "9cdcfe")"
+
+if [[ -z "${conn}" ]]; then
+    prompt_rgb="$(rgb "$(setting '.theme["prompt-color"]')" "4ec9b0")"
+    rc="$(mktemp)"
+    cat > "${rc}" <<EOF
+[ -f /etc/profile ] && . /etc/profile
+[ -f ~/.bashrc ] && . ~/.bashrc
+PS1='\[\e[1;38;2;${prompt_rgb}m\]ha-shell#\[\e[0m\] \[\e[38;2;${input_rgb}m\]'
+PS0='\e[0m'
+rm -f "${rc}"
+EOF
+    cd /homeassistant 2>/dev/null || cd ~
+    exec bash --rcfile "${rc}" -i
+fi
+
+entry="$(jq -c --arg id "${conn}" '(.connections // [])[] | select(.id == $id)' "${SETTINGS}" 2>/dev/null | head -n1)"
+if [[ -z "${entry}" ]]; then
+    printf 'This connection no longer exists.\n'
+    sleep 3
+    exit 1
+fi
+
+get() { jq -r --arg k "$1" '.[$k] // "" | tostring' <<<"${entry}"; }
+name="$(get name)"
+host="$(get host)"
+user="$(get user)"
+port="$(get port)"
+identity="$(get identity_file)"
+custom_prompt="$(get prompt)"
+color_rgb="$(rgb "$(get color)" "e5c07b")"
+
+args=(-t -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30)
+[[ -n "${port}" && "${port}" != "null" ]] && args+=(-p "${port}")
+if [[ -n "${identity}" ]]; then
+    [[ "${identity}" == /* ]] || identity="/config/ssh/${identity}"
+    args+=(-i "${identity}")
+fi
+target="${host}"
+[[ -n "${user}" ]] && target="${user}@${host}"
+
+printf '\033[2mConnecting to %s (%s)…\033[0m\n' "${name}" "${target}"
+
+# Keep the tab open when ssh fails, so the error can be read.
+finish() {
+    local code=$?
+    if [[ ${code} -ne 0 && ${code} -ne 130 ]]; then
+        printf '\n\033[33m[ssh exited with code %s – press Enter to close this tab]\033[0m' "${code}"
+        read -r _
+    fi
+    exit "${code}"
+}
+
+if [[ "${custom_prompt}" == "false" ]]; then
+    ssh "${args[@]}" -- "${target}"
+    finish
+fi
+
+# Coloured "<name>$" prompt on the remote side (bash only; other shells start as usual).
+label="$(tr -cd 'A-Za-z0-9 ._-' <<<"${name}")"
+remote_rc="$(cat <<EOF
+[ -f ~/.bashrc ] && . ~/.bashrc
+PS1='\[\e[1;38;2;${color_rgb}m\]${label}\\$\[\e[0m\] \[\e[38;2;${input_rgb}m\]'
+PS0='\e[0m'
+rm -f "\$HS_RC"
+EOF
+)"
+b64="$(printf '%s' "${remote_rc}" | base64 | tr -d '\n')"
+remote_cmd="if command -v bash >/dev/null 2>&1 && HS_RC=\$(mktemp) && printf %s '${b64}' | base64 -d > \"\$HS_RC\"; then export HS_RC; exec bash --rcfile \"\$HS_RC\" -i; fi; exec \"\${SHELL:-sh}\" -l"
+ssh "${args[@]}" -- "${target}" "${remote_cmd}"
+finish

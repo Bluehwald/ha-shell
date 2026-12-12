@@ -7,22 +7,38 @@ connections, colours, keys and layout.
 It opens through Ingress (sidebar or app page), so only Home Assistant admins can reach it.
 It does not open any port.
 
+## Tabs and sessions
+
+Open new tabs with **+**: a local shell or one of your saved connections. Each tab runs in its
+own tmux session on Home Assistant, so closing the browser or the app does not end it: when you
+open HA Shell again (on any device), your tabs come back exactly where you left them, including
+their recent output. Close a tab with **×** (tap twice to confirm); typing `exit` also closes it.
+Sessions end when the app restarts or Home Assistant reboots.
+
 ## Settings (⚙)
 
 Everything is saved in `settings.json` in the app's config folder
 (`/addon_configs/<id>_ha_shell/`), never in the git repository, and takes effect right away.
 
-- **Connections:** name, host, user, port and an optional key file. They appear in the
-  dropdown at the top, and picking one connects. The tab also shows the app's SSH public key
+- **Connections:** name, host, user, port, an optional key file and a colour. They appear in
+  the **+** menu. The colour marks the tab and the remote prompt (`<name>$`). With **Prompt**
+  ticked, HA Shell sets that prompt on the remote machine (needs bash there). Untick it to keep
+  the machine's own prompt. The tab also shows the app's SSH public key
   to add to `~/.ssh/authorized_keys` on your machines. Password login works too: ssh asks for
   the password in the terminal.
-- **Look:** colours, font, key size. Changes show live behind the panel; ↺ resets a value.
+- **Look:** colours for output text, typed commands and the `ha-shell#` prompt, the font
+  (four bundled fonts that work on every device, plus fonts installed on the current device),
+  and sizes. Changes show live behind the panel; ↺ resets a value. Prompt and typed-command
+  colours apply to new tabs.
 - **Keys:** the key bar, one line per row, with keys separated by spaces. Special keys:
   `ESC TAB CTRL ALT UP DOWN LEFT RIGHT HOME END PGUP PGDN DEL INS ENTER BKSP SPACE F1…F12`.
   Anything else is typed literally.
 - **General:** layout `auto` (key bar only on touch devices), `mobile` or `desktop`.
 
 ## Mobile
+
+The key bar stays visible above the on-screen keyboard, in portrait and landscape. In
+landscape the bars get more compact, and the tab bar hides while the keyboard is open.
 
 - **Ctrl / Alt** are sticky: tap once to arm them for the next key, tap again to lock them,
   and a third time to release them.

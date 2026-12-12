@@ -1,5 +1,8 @@
 """HA Shell server: serves the page, stores settings and runs terminals (ttyd-compatible protocol)."""
 import asyncio
+import colorsys
+import random
+import secrets
 import fcntl
 import json
 import os
@@ -17,6 +20,7 @@ SETTINGS = os.path.join(CONFIG, "settings.json")
 CUSTOM_CSS = os.path.join(CONFIG, "custom.css")
 PUBKEY = os.path.join(CONFIG, "ssh", "id_ed25519.pub")
 LAUNCH = os.environ.get("HS_LAUNCH", "/usr/local/bin/hs-launch")
+TMUX = ["tmux", "-L", "hs", "-f", os.path.join(SHARE, "tmux.conf")]
 PORT = int(os.environ.get("HS_PORT", "7681"))
 # Home Assistant Ingress connects from this address; nothing else may talk to us.
 ALLOWED = {"172.30.32.2", "127.0.0.1", "::1"}
@@ -36,7 +40,28 @@ THEME_KEYS = {
     "term-background", "term-foreground", "term-cursor", "term-selection-background",
     "term-font-size", "term-font-family", "hs-bar-background", "hs-bar-foreground",
     "hs-key-background", "hs-key-active", "hs-key-locked", "hs-key-height", "hs-key-font-size",
+    "prompt-color", "input-color",
 }
+HEX_ONLY = {"prompt-color", "input-color"}
+HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
+ID = re.compile(r"^[a-z0-9]{1,16}$")
+
+
+def random_color():
+    r, g, b = colorsys.hls_to_rgb(random.random(), 0.65, 0.65)
+    return "#%02x%02x%02x" % (int(r * 255), int(g * 255), int(b * 255))
+
+
+def new_id():
+    return secrets.token_hex(4)
+
+
+def write_settings(data):
+    tmp = SETTINGS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, SETTINGS)
 SAFE_CSS_VALUE = re.compile(r"^[#\w\s.,()%\"'-]{1,120}$")
 
 
@@ -50,6 +75,21 @@ def load_settings():
     out = json.loads(json.dumps(DEFAULTS))
     if isinstance(data, dict):
         out.update({k: v for k, v in data.items() if k in DEFAULTS})
+    # Older settings: give every connection a stable id and a colour of its own.
+    changed = False
+    for c in out.get("connections", []):
+        if isinstance(c, dict):
+            if not ID.match(str(c.get("id", ""))):
+                c["id"] = new_id()
+                changed = True
+            if not HEX.match(str(c.get("color", ""))):
+                c["color"] = random_color()
+                changed = True
+            if "prompt" not in c:
+                c["prompt"] = True
+                changed = True
+    if changed and data:
+        write_settings(out)
     return out
 
 
@@ -81,7 +121,7 @@ def validate(data):
         if k not in THEME_KEYS:
             continue
         v = str(v).strip()
-        if not SAFE_CSS_VALUE.match(v):
+        if not SAFE_CSS_VALUE.match(v) or (k in HEX_ONLY and not HEX.match(v)):
             raise ValueError(f"invalid value for {k}")
         clean[k] = v
     out["theme"] = clean
@@ -110,8 +150,15 @@ def validate(data):
             if not 1 <= port <= 65535:
                 raise ValueError(f"invalid port for {name}")
         ident = str(c.get("identity_file") or "").strip()[:255]
-        clean_conns.append({"name": name, "host": host, "user": user, "port": port,
-                            "identity_file": ident})
+        cid = str(c.get("id") or "")
+        if not ID.match(cid) or cid in {x["id"] for x in clean_conns}:
+            cid = new_id()
+        color = str(c.get("color") or "")
+        if not HEX.match(color):
+            color = random_color()
+        clean_conns.append({"id": cid, "name": name, "host": host, "user": user, "port": port,
+                            "identity_file": ident, "color": color,
+                            "prompt": c.get("prompt", True) is not False})
     out["connections"] = clean_conns
     return out
 
@@ -153,12 +200,35 @@ async def put_settings(request):
         data = validate(await request.json())
     except (ValueError, TypeError) as err:
         return web.json_response({"error": str(err)}, status=400)
-    tmp = SETTINGS + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, SETTINGS)
+    write_settings(data)
     return web.json_response(data)
+
+
+async def tmux(*args):
+    proc = await asyncio.create_subprocess_exec(
+        *TMUX, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await proc.communicate()
+    return proc.returncode, out.decode(errors="replace")
+
+
+async def list_sessions(_request):
+    code, out = await tmux("list-sessions", "-F", "#{session_name}|#{@hs_conn}|#{session_created}")
+    sessions = []
+    if code == 0:
+        for line in out.splitlines():
+            name, conn, created = (line.split("|") + ["", ""])[:3]
+            if name.startswith("hs-"):
+                sessions.append({"id": name[3:], "conn": conn, "created": int(created or 0)})
+    sessions.sort(key=lambda s: s["created"])
+    return web.json_response(sessions)
+
+
+async def close_session(request):
+    sid = request.match_info["sid"]
+    if not ID.match(sid):
+        raise web.HTTPBadRequest()
+    await tmux("kill-session", "-t", f"=hs-{sid}")
+    return web.json_response({"ok": True})
 
 
 async def terminal(request):
@@ -174,8 +244,12 @@ async def terminal(request):
     except (ValueError, AttributeError):
         cols, rows = 80, 24
 
-    arg = request.query.get("arg", "")
-    args = [arg] if re.fullmatch(r"\d{1,3}", arg) else []
+    sid = request.query.get("session", "")
+    conn = request.query.get("conn", "")
+    if not ID.match(sid) or (conn and not ID.match(conn)):
+        await ws.close()
+        return ws
+    args = [sid, conn, str(cols), str(rows)]
 
     pid, fd = pty.fork()
     if pid == 0:
@@ -256,6 +330,8 @@ def main():
     app.router.add_get("/custom.css", custom_css)
     app.router.add_get("/api/settings", get_settings)
     app.router.add_put("/api/settings", put_settings)
+    app.router.add_get("/api/sessions", list_sessions)
+    app.router.add_delete("/api/sessions/{sid}", close_session)
     app.router.add_get("/ws", terminal)
     app.router.add_static("/static/", os.path.join(SHARE, "web"))
     web.run_app(app, port=PORT, print=None)

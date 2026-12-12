@@ -6,14 +6,26 @@
 <title>HA Shell</title>
 <link rel="stylesheet" href="static/vendor/xterm.css">
 <style>
+/* Bundled monospace fonts (work on every device) */
+@font-face { font-family: "JetBrains Mono"; src: url("static/fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("static/fonts/jetbrains-mono-latin-700-normal.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Fira Code"; src: url("static/fonts/fira-code-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Fira Code"; src: url("static/fonts/fira-code-latin-700-normal.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Source Code Pro"; src: url("static/fonts/source-code-pro-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Source Code Pro"; src: url("static/fonts/source-code-pro-latin-700-normal.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Ubuntu Mono"; src: url("static/fonts/ubuntu-mono-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Ubuntu Mono"; src: url("static/fonts/ubuntu-mono-latin-700-normal.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+
 /* ---------- Defaults (the settings menu and custom.css override these) ---------- */
 :root {
   --term-background: #000000;
   --term-foreground: #e6e6e6;
+  --input-color: #9cdcfe;
+  --prompt-color: #4ec9b0;
   --term-cursor: #e6e6e6;
   --term-selection-background: #4a90d966;
   --term-font-size: 14;
-  --term-font-family: "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  --term-font-family: "JetBrains Mono", monospace;
 
   --hs-bar-background: #000000;
   --hs-bar-foreground: #ffffff;
@@ -35,12 +47,33 @@ button { font-family: inherit; }
   display: flex; gap: 6px; align-items: center; padding: 6px;
   background: var(--hs-bar-background); flex: 0 0 auto;
 }
-#hs-conn {
-  flex: 1 1 auto; min-width: 0; height: 34px; font-size: 15px;
-  background: transparent; color: var(--hs-bar-foreground);
-  border: 1px solid #ffffff33; border-radius: 6px; padding: 0 8px;
+#hs-tabs {
+  flex: 1 1 auto; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none;
 }
-#hs-conn option { background: var(--hs-panel-background); color: #eee; }
+#hs-tabs::-webkit-scrollbar { display: none; }
+.hs-tab {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 4px 0 10px;
+  border: 1px solid #ffffff33; border-radius: 6px; font-size: 14px; color: var(--hs-bar-foreground);
+  opacity: 0.6; cursor: pointer; -webkit-user-select: none; user-select: none; white-space: nowrap;
+}
+.hs-tab.active { opacity: 1; border-color: #ffffff88; }
+.hs-tab .hs-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+.hs-tab .hs-x {
+  width: 26px; height: 26px; border: none; background: none; color: inherit; font-size: 16px;
+  border-radius: 4px; padding: 0;
+}
+.hs-tab .hs-x.confirm { background: #c0392b; color: #fff; width: auto; padding: 0 6px; font-size: 12px; }
+#hs-newmenu {
+  position: fixed; z-index: 25; display: none; flex-direction: column; min-width: 200px;
+  background: var(--hs-panel-background); border-radius: 8px; box-shadow: 0 4px 16px #000c; padding: 4px;
+}
+#hs-newmenu.open { display: flex; }
+#hs-newmenu button {
+  display: flex; align-items: center; gap: 8px; text-align: left; background: none; border: none;
+  color: #eee; padding: 10px 12px; font-size: 15px; border-radius: 6px;
+}
+#hs-newmenu button:active, #hs-newmenu button:hover { background: #ffffff1a; }
+#hs-newmenu .hs-dot { width: 10px; height: 10px; border-radius: 50%; }
 .hs-btn {
   height: 34px; min-width: 38px; padding: 0 10px; font-size: 17px;
   background: transparent; color: var(--hs-bar-foreground);
@@ -54,7 +87,9 @@ button { font-family: inherit; }
   position: relative; isolation: isolate; flex: 1 1 auto; min-height: 0; padding: 4px 0 0 4px;
   -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
 }
-#hs-term .xterm { height: 100%; }
+.hs-pane { position: absolute; inset: 4px 0 0 4px; display: none; }
+.hs-pane.active { display: block; }
+.hs-pane .xterm { height: 100%; }
 
 /* Termux-style key bar: fixed grid, no scrolling */
 #hs-keys { flex: 0 0 auto; background: var(--hs-bar-background); padding: 2px 0; }
@@ -72,6 +107,12 @@ button { font-family: inherit; }
 
 /* Desktop layout: no touch controls */
 body.hs-desktop #hs-keys, body.hs-desktop .hs-mobile-only { display: none !important; }
+
+/* Little height (landscape, keyboard open): smaller bars; hide the tab bar while typing */
+body.hs-compact { --hs-key-height: 32px; }
+body.hs-compact #hs-top { padding: 3px 6px; }
+body.hs-compact .hs-btn, body.hs-compact .hs-tab { height: 28px; }
+body.hs-compact.hs-kbd-open #hs-top { display: none; }
 
 /* Long-press selection */
 .hs-handle {
@@ -141,7 +182,11 @@ body.hs-desktop #hs-settings { left: auto; width: 420px; max-height: none; botto
   border: 1px solid #333; border-radius: 8px;
 }
 .hs-conn input { width: 100%; min-width: 0; }
-.hs-conn .hs-del { grid-column: 1 / -1; justify-self: end; color: #f88; border-color: #f884; }
+.hs-conn .hs-del { justify-self: end; color: #f88; border-color: #f884; }
+.hs-conn .hs-conn-opts { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.hs-conn input[type=color] { width: 40px; height: 30px; padding: 0; border: none; background: none; }
+.hs-conn input[type=checkbox] { width: auto; }
+.hs-field select { max-width: 200px; }
 #hs-keys-edit, #hs-pubkey {
   width: 100%; min-height: 90px; font-family: var(--term-font-family); font-size: 13px;
 }
@@ -160,11 +205,12 @@ body.hs-desktop #hs-settings { left: auto; width: 420px; max-height: none; botto
 </head>
 <body>
 <div id="hs-top">
-  <select id="hs-conn" aria-label="Connection"></select>
-  <button class="hs-btn" id="hs-reconnect" title="Reconnect">⟳</button>
+  <div id="hs-tabs"></div>
+  <button class="hs-btn" id="hs-new" title="New tab">+</button>
   <button class="hs-btn hs-mobile-only" id="hs-kbd" title="Show keyboard">⌨</button>
   <button class="hs-btn" id="hs-gear" title="Settings">⚙</button>
 </div>
+<div id="hs-newmenu"></div>
 <div id="hs-term">
   <div class="hs-handle start" id="hs-h-start"></div>
   <div class="hs-handle end" id="hs-h-end"></div>
@@ -196,7 +242,8 @@ body.hs-desktop #hs-settings { left: auto; width: 420px; max-height: none; botto
     <section id="hs-tab-conn" class="active">
       <div id="hs-conn-list"></div>
       <button class="hs-btn" id="hs-conn-add">+ Add connection</button>
-      <div class="hs-hint">Key file: optional, a file in the app's <code>ssh</code> folder. Password login works too: ssh asks for it in the terminal.</div>
+      <div class="hs-hint">Key file: optional, a file in the app's <code>ssh</code> folder. Password login works too: ssh asks for it in the terminal.
+        The colour is used for the tab and the remote prompt (needs bash on the remote machine; untick "Prompt" to keep the machine's own). Applies to new tabs.</div>
       <div class="hs-hint">Public key to add to <code>~/.ssh/authorized_keys</code> on your machines:</div>
       <textarea id="hs-pubkey" readonly></textarea>
       <div class="hs-row"><button class="hs-btn" id="hs-pubkey-copy">Copy key</button></div>

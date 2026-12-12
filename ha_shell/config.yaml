@@ -1,7 +1,7 @@
 name: HA Shell
-version: "0.2.0"
+version: "0.3.0"
 slug: ha_shell
-description: Web terminal for desktop and mobile (touch key bar), settings menu with themes and saved SSH connections
+description: Web terminal for desktop and mobile with tabs, persistent sessions, touch key bar, themes and saved SSH connections
 url: https://github.com/Bluehwald/ha-shell
 arch:
   - aarch64

@@ -1,46 +1,31 @@
 #!/bin/bash
-# Started by the server for every terminal session.
-# $1 is the index of a saved connection (from the page's dropdown); empty = local shell.
-SETTINGS="${HS_SETTINGS:-/config/settings.json}"
+# Started by the server for every browser tab: attaches to (or creates) its tmux session.
+# Usage: hs-launch <session id> <connection id or empty> <columns> <rows>
+SHARE="${HS_SHARE:-/usr/share/ha-shell}"
+sid="$1"
+conn="$2"
+cols="${3:-80}"
+rows="${4:-24}"
 export TERM=xterm-256color
 
-idx="${1:-}"
-
-if [[ -z "${idx}" ]]; then
-    cd /homeassistant 2>/dev/null || cd ~
-    exec bash -l
-fi
-
-# Only accept an index into the saved list, never a free-form host.
-if [[ ! "${idx}" =~ ^[0-9]+$ ]]; then
-    printf 'Invalid connection id.\r\n'
+if [[ ! "${sid}" =~ ^[a-z0-9]{1,16}$ || ! "${conn}" =~ ^[a-z0-9]{0,16}$ ]]; then
+    printf 'Invalid session.\r\n'
     sleep 3
     exit 1
 fi
 
-entry="$(jq -c --argjson i "${idx}" '(.connections // [])[$i] // empty' "${SETTINGS}" 2>/dev/null)"
-if [[ -z "${entry}" ]]; then
-    printf 'Unknown connection #%s.\r\n' "${idx}"
-    sleep 3
-    exit 1
+T=(tmux -L hs -f "${SHARE}/tmux.conf")
+name="hs-${sid}"
+
+if "${T[@]}" has-session -t "=${name}" 2>/dev/null; then
+    # Reattach: replay the scrollback first, then push it off screen so tmux can redraw.
+    history="$("${T[@]}" capture-pane -p -e -J -S -5000 -E -1 -t "=${name}:" 2>/dev/null)"
+    [[ -n "${history}" ]] && printf '%s\n' "${history}"
+    for ((i = 0; i < rows; i++)); do printf '\n'; done
+else
+    "${T[@]}" new-session -d -s "${name}" -x "${cols}" -y "${rows}" \
+        -e "COLORTERM=truecolor" "${SHARE}/hs-session" "${conn}" || exit 1
+    "${T[@]}" set-option -t "=${name}" @hs_conn "${conn}"
 fi
 
-get() { jq -r --arg k "$1" '.[$k] // "" | tostring' <<<"${entry}"; }
-name="$(get name)"
-host="$(get host)"
-user="$(get user)"
-port="$(get port)"
-identity="$(get identity_file)"
-
-args=(-o StrictHostKeyChecking=accept-new)
-[[ -n "${port}" ]] && args+=(-p "${port}")
-if [[ -n "${identity}" ]]; then
-    [[ "${identity}" == /* ]] || identity="/config/ssh/${identity}"
-    args+=(-i "${identity}")
-fi
-
-target="${host}"
-[[ -n "${user}" ]] && target="${user}@${host}"
-
-printf '\033[2mConnecting to %s (%s)…\033[0m\r\n' "${name}" "${target}"
-exec ssh "${args[@]}" -- "${target}"
+exec "${T[@]}" attach-session -t "=${name}"

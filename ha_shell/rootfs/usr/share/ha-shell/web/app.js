@@ -8,11 +8,29 @@
   var dec = new TextDecoder();
   var clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
   var clone = function (o) { return JSON.parse(JSON.stringify(o)); };
+  var store = {
+    get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
+  };
 
   var TERMUX_KEYS = [
     ['ESC', '/', '-', 'HOME', 'UP', 'END', 'PGUP'],
     ['TAB', 'CTRL', 'ALT', 'LEFT', 'DOWN', 'RIGHT', 'PGDN']
   ];
+
+  function randomColor() {
+    var h = Math.random() * 360, s = 0.65, l = 0.65;
+    var f = function (n) {
+      var k = (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+      return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, '0');
+    };
+    return '#' + f(0) + f(8) + f(4);
+  }
+  function randomId() {
+    var a = new Uint8Array(4);
+    crypto.getRandomValues(a);
+    return Array.prototype.map.call(a, function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
 
   // ---------- Settings from the server ----------
   var settings = { layout: 'auto', keys: TERMUX_KEYS, theme: {}, connections: [], public_key: '' };
@@ -20,26 +38,52 @@
     var res = await fetch(base + 'api/settings', { cache: 'no-store' });
     if (res.ok) settings = await res.json();
   } catch (e) { /* keep defaults */ }
+  function connById(id) {
+    for (var i = 0; i < settings.connections.length; i++) if (settings.connections[i].id === id) return settings.connections[i];
+    return null;
+  }
 
-  // ---------- Terminal ----------
-  var termEl = $('hs-term');
-  var term = new Terminal({ cursorBlink: true, scrollback: 5000, allowProposedApi: true });
-  var fit = new FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open(termEl);
-  window.hsTerm = term;
-  var screenEl = termEl.querySelector('.xterm-screen');
+  var termHost = $('hs-term');
+  var tabs = [];
+  var active = null;
+  var toastTimer = null;
+  function toast(msg) {
+    var t = $('hs-toast');
+    t.textContent = msg; t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 1500);
+  }
 
-  function fitNow() { try { fit.fit(); } catch (e) { /* hidden */ } }
+  // ---------- Look ----------
+  var FONTS = [
+    { label: 'JetBrains Mono', css: '"JetBrains Mono", monospace', bundled: true },
+    { label: 'Fira Code', css: '"Fira Code", monospace', bundled: true },
+    { label: 'Source Code Pro', css: '"Source Code Pro", monospace', bundled: true },
+    { label: 'Ubuntu Mono', css: '"Ubuntu Mono", monospace', bundled: true }
+  ];
+  ['DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono', 'Roboto Mono', 'Droid Sans Mono',
+    'Cascadia Code', 'Cascadia Mono', 'Consolas', 'SF Mono', 'Menlo', 'Monaco', 'Courier New'
+  ].forEach(function (name) {
+    // A system font counts as installed if text in it measures differently from the fallbacks.
+    var ctx = document.createElement('canvas').getContext('2d');
+    var probe = 'mmmmmmmmmmlli10OQ@#';
+    var differs = ['monospace', 'serif'].some(function (fb) {
+      ctx.font = '40px ' + fb; var w0 = ctx.measureText(probe).width;
+      ctx.font = '40px "' + name + '", ' + fb; return ctx.measureText(probe).width !== w0;
+    });
+    if (differs) FONTS.push({ label: name + ' (this device)', css: '"' + name + '", monospace' });
+  });
+  FONTS.push({ label: 'System default', css: 'monospace' });
 
-  // ---------- Look: CSS variables, settings override them inline ----------
   var LOOK = [
-    { k: 'term-background', label: 'Terminal background', type: 'color' },
-    { k: 'term-foreground', label: 'Text', type: 'color' },
+    { k: 'term-background', label: 'Background', type: 'color' },
+    { k: 'term-foreground', label: 'Output text', type: 'color' },
+    { k: 'input-color', label: 'Typed commands (new tabs)', type: 'color' },
+    { k: 'prompt-color', label: 'Prompt ha-shell# (new tabs)', type: 'color' },
     { k: 'term-cursor', label: 'Cursor', type: 'color' },
     { k: 'term-selection-background', label: 'Selection', type: 'color', alpha: '66' },
+    { k: 'term-font-family', label: 'Font', type: 'font' },
     { k: 'term-font-size', label: 'Font size', type: 'number', min: 8, max: 32 },
-    { k: 'term-font-family', label: 'Font', type: 'text' },
     { k: 'hs-bar-background', label: 'Bar background', type: 'color' },
     { k: 'hs-bar-foreground', label: 'Bar and key text', type: 'color' },
     { k: 'hs-key-background', label: 'Key background', type: 'color' },
@@ -50,7 +94,6 @@
   ];
   var LOOK_BY_KEY = {};
   LOOK.forEach(function (f) { LOOK_BY_KEY[f.k] = f; });
-
   var THEME_KEYS = ['background', 'foreground', 'cursor', 'cursorAccent', 'selectionBackground',
     'selectionForeground', 'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
     'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta',
@@ -58,6 +101,7 @@
 
   function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
 
+  var termOptions = {};
   function applyTheme(theme) {
     var st = document.documentElement.style;
     LOOK.forEach(function (f) { st.removeProperty('--' + f.k); });
@@ -72,80 +116,254 @@
       var v = cssVar('--term-' + k.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }));
       if (v) t[k] = v;
     });
-    term.options.theme = t;
-    term.options.fontSize = parseFloat(cssVar('--term-font-size')) || 14;
-    term.options.fontFamily = cssVar('--term-font-family') || 'monospace';
-    fitNow();
+    var family = cssVar('--term-font-family') || 'monospace';
+    termOptions = { theme: t, fontSize: parseFloat(cssVar('--term-font-size')) || 14, fontFamily: family };
+    tabs.forEach(applyTermOptions);
+    renderTabs();
+    // Bundled web fonts load on first use; re-measure once they are there.
+    if (document.fonts && document.fonts.load) {
+      document.fonts.load(termOptions.fontSize + 'px ' + family).then(function () {
+        if (termOptions.fontFamily !== family) return; // a newer font was chosen meanwhile
+        tabs.forEach(function (tab) {
+          tab.term.options.fontFamily = 'monospace';
+          tab.term.options.fontFamily = family;
+          fitTab(tab);
+        });
+      }, function () { /* ignore */ });
+    }
+  }
+  function applyTermOptions(tab) {
+    tab.term.options.theme = termOptions.theme;
+    tab.term.options.fontSize = termOptions.fontSize;
+    tab.term.options.fontFamily = termOptions.fontFamily;
+    fitTab(tab);
   }
 
-  // ---------- Layout ----------
+  // ---------- Layout and on-screen keyboard ----------
   var coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  var mobileLayout = true;
   function applyLayout(layout) {
-    var mobile = layout === 'mobile' || (layout !== 'desktop' && coarse);
-    document.body.classList.toggle('hs-mobile', mobile);
-    document.body.classList.toggle('hs-desktop', !mobile);
-    fitNow();
+    mobileLayout = layout === 'mobile' || (layout !== 'desktop' && coarse);
+    document.body.classList.toggle('hs-mobile', mobileLayout);
+    document.body.classList.toggle('hs-desktop', !mobileLayout);
+    fitViewport();
   }
 
-  // ---------- Connection (ttyd-style protocol) ----------
-  var ws = null;
-  var connected = false;
-  var connIdx = '';
+  // The HA app shows us in an iframe. When the keyboard opens, the iframe often keeps its
+  // size and the keyboard covers its lower part, so measure what is really visible using
+  // the Home Assistant page around us (same origin) and shrink to that.
+  var maxHeight = { portrait: 0, landscape: 0 };
+  function fitViewport() {
+    var avail = window.innerHeight;
+    try {
+      var pw = window.parent;
+      if (pw && pw !== window && window.frameElement && pw.visualViewport) {
+        var fr = window.frameElement.getBoundingClientRect();
+        var pv = pw.visualViewport;
+        var covered = fr.bottom - (pv.offsetTop + pv.height);
+        if (covered > 0) avail = Math.min(avail, fr.height - covered);
+      }
+    } catch (e) { /* not same origin: use our own viewport only */ }
+    if (window.visualViewport) avail = Math.min(avail, window.visualViewport.height);
+    avail = Math.max(120, Math.round(avail));
+
+    var orient = window.innerWidth > window.innerHeight ? 'landscape' : 'portrait';
+    var full = window.innerHeight;
+    try { if (window.parent !== window) full = Math.max(full, window.frameElement.getBoundingClientRect().height); } catch (e) { /* ignore */ }
+    maxHeight[orient] = Math.max(maxHeight[orient], full);
+    var kbdOpen = mobileLayout && avail < maxHeight[orient] * 0.8;
+
+    document.body.style.height = avail + 'px';
+    document.body.classList.toggle('hs-kbd-open', kbdOpen);
+    document.body.classList.toggle('hs-compact', mobileLayout && (avail < 420 || orient === 'landscape'));
+    window.scrollTo(0, 0);
+    if (active) fitTab(active);
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', fitViewport);
+    window.visualViewport.addEventListener('scroll', fitViewport);
+  }
   try {
-    var saved = localStorage.getItem('hs-conn');
-    if (saved !== null && (saved === '' || Number(saved) < settings.connections.length)) connIdx = saved;
-  } catch (e) { /* storage unavailable */ }
+    if (window.parent !== window && window.parent.visualViewport) {
+      window.parent.visualViewport.addEventListener('resize', fitViewport);
+      window.parent.visualViewport.addEventListener('scroll', fitViewport);
+      window.parent.addEventListener('resize', fitViewport);
+    }
+  } catch (e) { /* not same origin */ }
+  window.addEventListener('resize', fitViewport);
+  window.addEventListener('orientationchange', function () { setTimeout(fitViewport, 300); });
 
-  var select = $('hs-conn');
-  function rebuildConnSelect() {
-    select.innerHTML = '';
-    var add = function (value, label) {
-      var o = document.createElement('option');
-      o.value = value; o.textContent = label; select.appendChild(o);
-    };
-    add('', 'Local shell');
-    settings.connections.forEach(function (c, i) { add(String(i), c.name); });
-    if (connIdx !== '' && Number(connIdx) >= settings.connections.length) connIdx = '';
-    select.value = connIdx;
-  }
-  select.addEventListener('change', function () {
-    connIdx = select.value;
-    try { localStorage.setItem('hs-conn', connIdx); } catch (e) { /* ignore */ }
-    connect();
-    term.focus();
-  });
-
-  function send(data) { if (connected && ws) ws.send(enc.encode('0' + data)); }
-  function sendResize() {
-    if (connected && ws) ws.send(enc.encode('1' + JSON.stringify({ columns: term.cols, rows: term.rows })));
+  // ---------- Tabs and sessions ----------
+  function fitTab(tab) {
+    if (!tab || !tab.pane.classList.contains('active')) return;
+    try { tab.fit.fit(); } catch (e) { /* hidden */ }
   }
 
-  function connect() {
-    if (ws) { ws.onclose = null; try { ws.close(); } catch (e) { /* ignore */ } }
-    connected = false;
+  function tabLabel(tab) {
+    if (!tab.conn) return 'ha-shell';
+    var c = connById(tab.conn);
+    return c ? c.name : 'ssh';
+  }
+  function tabColor(tab) {
+    if (!tab.conn) return cssVar('--prompt-color') || '#4ec9b0';
+    var c = connById(tab.conn);
+    return c && c.color ? c.color : '#999999';
+  }
+
+  function renderTabs() {
+    var bar = $('hs-tabs');
+    tabs.forEach(function (tab) {
+      if (!tab.el) {
+        tab.el = document.createElement('div');
+        tab.el.className = 'hs-tab';
+        tab.el.innerHTML = '<span class="hs-dot"></span><span class="hs-name"></span><button class="hs-x" title="Close">×</button>';
+        onTap(tab.el.querySelector('.hs-name'), function () { activate(tab); });
+        onTap(tab.el.querySelector('.hs-dot'), function () { activate(tab); });
+        var x = tab.el.querySelector('.hs-x');
+        onTap(x, function () {
+          if (x.classList.contains('confirm')) { closeTab(tab); return; }
+          x.classList.add('confirm'); x.textContent = 'Close?';
+          setTimeout(function () { x.classList.remove('confirm'); x.textContent = '×'; }, 3000);
+        });
+        tab.el.addEventListener('click', function (e) { if (e.target === tab.el) activate(tab); });
+      }
+      tab.el.querySelector('.hs-name').textContent = tabLabel(tab);
+      tab.el.querySelector('.hs-dot').style.background = tabColor(tab);
+      tab.el.classList.toggle('active', tab === active);
+      if (tab.el.parentNode !== bar) bar.appendChild(tab.el);
+    });
+  }
+
+  function makeTab(sid, conn) {
+    var pane = document.createElement('div');
+    pane.className = 'hs-pane';
+    termHost.appendChild(pane);
+    var term = new Terminal({ cursorBlink: true, scrollback: 10000, allowProposedApi: true });
+    var fit = new FitAddon.FitAddon();
+    term.loadAddon(fit);
+    term.open(pane);
+    var tab = { sid: sid, conn: conn, pane: pane, term: term, fit: fit, ws: null, connected: false, started: false };
+    term.attachCustomKeyEventHandler(desktopKeys);
+    term.onData(function (data) {
+      if (!tab.connected) { if (data === '\r') connectTab(tab); return; }
+      send(tab, data.length > 1 && !anyMod() ? data : applyMods(data));
+    });
+    term.onResize(function () { sendResize(tab); });
+    term.onScroll(function () { if (tab === active) placeSelUi(); });
+    term.onRender(function () { if (tab === active) placeSelUi(); });
+    term.onSelectionChange(function () {
+      if (tab === active && sel && !drag && !term.hasSelection()) clearSelection();
+    });
+    if (termOptions.theme) applyTermOptions(tab);
+    tabs.push(tab);
+    return tab;
+  }
+
+  function activate(tab) {
+    if (!tab) return;
     clearSelection();
-    term.reset();
+    active = tab;
+    tabs.forEach(function (t) { t.pane.classList.toggle('active', t === tab); });
+    renderTabs();
+    if (tab.el) tab.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    store.set('hs-active', tab.sid);
+    fitTab(tab);
+    if (!tab.started) connectTab(tab);
+    tab.term.focus();
+  }
+
+  function newTab(conn) {
+    var tab = makeTab(randomId(), conn || '');
+    activate(tab);
+  }
+
+  async function sessionAlive(sid) {
+    try {
+      var r = await fetch(base + 'api/sessions', { cache: 'no-store' });
+      var list = await r.json();
+      return list.some(function (s) { return s.id === sid; });
+    } catch (e) { return true; }
+  }
+
+  function removeTab(tab) {
+    tab.closing = true;
+    if (tab.ws) { tab.ws.onclose = null; try { tab.ws.close(); } catch (e) { /* ignore */ } }
+    tab.term.dispose();
+    tab.pane.remove();
+    if (tab.el) tab.el.remove();
+    var i = tabs.indexOf(tab);
+    tabs.splice(i, 1);
+    if (active === tab) {
+      active = null;
+      if (tabs.length) activate(tabs[Math.max(0, i - 1)]); else newTab('');
+    }
+  }
+
+  async function closeTab(tab) {
+    try { await fetch(base + 'api/sessions/' + tab.sid, { method: 'DELETE' }); } catch (e) { /* ignore */ }
+    removeTab(tab);
+  }
+
+  function send(tab, data) { if (tab.connected && tab.ws) tab.ws.send(enc.encode('0' + data)); }
+  function sendResize(tab) {
+    if (tab.connected && tab.ws) {
+      tab.ws.send(enc.encode('1' + JSON.stringify({ columns: tab.term.cols, rows: tab.term.rows })));
+    }
+  }
+
+  function connectTab(tab) {
+    if (tab.ws) { tab.ws.onclose = null; try { tab.ws.close(); } catch (e) { /* ignore */ } }
+    tab.started = true;
+    tab.connected = false;
+    if (tab === active) clearSelection();
+    tab.term.reset();
+    fitTab(tab);
     var url = (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + base + 'ws' +
-      (connIdx !== '' ? '?arg=' + encodeURIComponent(connIdx) : '');
-    ws = new WebSocket(url, ['tty']);
+      '?session=' + encodeURIComponent(tab.sid) + '&conn=' + encodeURIComponent(tab.conn);
+    var ws = new WebSocket(url, ['tty']);
+    tab.ws = ws;
     ws.binaryType = 'arraybuffer';
     ws.onopen = function () {
-      connected = true;
-      fitNow();
-      ws.send(enc.encode(JSON.stringify({ AuthToken: '', columns: term.cols, rows: term.rows })));
+      tab.connected = true;
+      fitTab(tab);
+      ws.send(enc.encode(JSON.stringify({ AuthToken: '', columns: tab.term.cols, rows: tab.term.rows })));
     };
     ws.onmessage = function (ev) {
       var d = new Uint8Array(ev.data);
-      if (!d.length) return;
-      var cmd = String.fromCharCode(d[0]);
-      if (cmd === '0') term.write(d.subarray(1));
-      else if (cmd === '1') document.title = dec.decode(d.subarray(1));
+      if (d.length && d[0] === 48) tab.term.write(d.subarray(1));
     };
-    ws.onclose = function () {
-      connected = false;
-      term.write('\r\n\x1b[33m[Session closed – press Enter or ⟳ to reconnect]\x1b[0m\r\n');
+    ws.onclose = async function () {
+      tab.connected = false;
+      if (tab.closing) return;
+      // The shell exited (session gone): close the tab, like Termux does.
+      if (!(await sessionAlive(tab.sid))) { removeTab(tab); return; }
+      tab.term.write('\r\n\x1b[33m[Disconnected – press Enter to reconnect]\x1b[0m\r\n');
     };
   }
+
+  // New-tab menu
+  var menu = $('hs-newmenu');
+  function openMenu() {
+    menu.innerHTML = '';
+    var add = function (label, color, conn) {
+      var b = document.createElement('button');
+      b.innerHTML = '<span class="hs-dot"></span><span></span>';
+      b.firstChild.style.background = color;
+      b.lastChild.textContent = label;
+      b.addEventListener('click', function () { closeMenu(); newTab(conn); });
+      menu.appendChild(b);
+    };
+    add('Local shell (ha-shell)', cssVar('--prompt-color'), '');
+    settings.connections.forEach(function (c) { add(c.name, c.color, c.id); });
+    var r = $('hs-new').getBoundingClientRect();
+    menu.classList.add('open');
+    menu.style.top = (r.bottom + 4) + 'px';
+    menu.style.left = clamp(r.right - menu.offsetWidth, 4, window.innerWidth - menu.offsetWidth - 4) + 'px';
+  }
+  function closeMenu() { menu.classList.remove('open'); }
+  document.addEventListener('pointerdown', function (e) {
+    if (menu.classList.contains('open') && !menu.contains(e.target) && e.target !== $('hs-new')) closeMenu();
+  });
 
   // ---------- Sticky modifiers ----------
   var mods = { ctrl: 'off', alt: 'off' };
@@ -185,13 +403,6 @@
     return c + data.slice(1);
   }
 
-  term.onData(function (data) {
-    if (!connected) { if (data === '\r') connect(); return; }
-    // Pasted text (more than one character with nothing armed) goes through unchanged.
-    send(data.length > 1 && !anyMod() ? data : applyMods(data));
-  });
-  term.onResize(sendResize);
-
   // ---------- Key bar ----------
   var LABELS = { ESC: 'ESC', TAB: 'TAB', CTRL: 'CTRL', ALT: 'ALT', LEFT: '←', RIGHT: '→', UP: '↑',
     DOWN: '↓', HOME: 'HOME', END: 'END', PGUP: 'PGUP', PGDN: 'PGDN', DEL: 'DEL', INS: 'INS',
@@ -205,7 +416,7 @@
   function keySequence(tok) {
     var used = consumeMods();
     var m = 1 + (used.alt ? 2 : 0) + (used.ctrl ? 4 : 0);
-    var appCursor = term.modes && term.modes.applicationCursorKeysMode;
+    var appCursor = active && active.term.modes && active.term.modes.applicationCursorKeysMode;
     if (LETTER[tok]) {
       var L = LETTER[tok];
       if (m > 1) return '\x1b[1;' + m + L;
@@ -220,10 +431,10 @@
   function pressKey(tok) {
     if (tok === 'CTRL') return cycleMod('ctrl');
     if (tok === 'ALT') return cycleMod('alt');
-    if (!connected) return;
+    if (!active || !active.connected) return;
     clearSelection();
-    if (LETTER[tok] || TILDE[tok] || LABELS[tok]) send(keySequence(tok));
-    else send(applyMods(tok));
+    if (LETTER[tok] || TILDE[tok] || LABELS[tok]) send(active, keySequence(tok));
+    else send(active, applyMods(tok));
   }
 
   // Tap handling that keeps the on-screen keyboard open.
@@ -240,7 +451,7 @@
       if (!moved) action(e);
     });
     el.addEventListener('mousedown', function (e) { if (el.tagName === 'BUTTON') e.preventDefault(); });
-    el.addEventListener('click', function (e) { action(e); });
+    el.addEventListener('click', function (e) { e.stopPropagation(); action(e); });
   }
 
   function renderKeys(rows) {
@@ -266,17 +477,10 @@
     });
     bar.style.display = (rows && rows.length) ? '' : 'none';
     renderMods();
-    fitNow();
+    if (active) fitTab(active);
   }
 
   // ---------- Clipboard ----------
-  var toastTimer = null;
-  function toast(msg) {
-    var t = $('hs-toast');
-    t.textContent = msg; t.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 1500);
-  }
   function fallbackCopy(text) {
     var ta = document.createElement('textarea');
     ta.value = text; ta.setAttribute('readonly', '');
@@ -294,7 +498,7 @@
     }
     return Promise.resolve(fallbackCopy(text));
   }
-  function bufferText() {
+  function bufferText(term) {
     var buf = term.buffer.active;
     var lines = [];
     for (var i = 0; i < buf.length; i++) {
@@ -307,18 +511,19 @@
     return lines.join('\n');
   }
 
-  // Desktop shortcuts: Ctrl+Shift+C copies, Ctrl+Shift+V pastes (browser paste).
-  term.attachCustomKeyEventHandler(function (e) {
+  // Desktop shortcuts: Ctrl+Shift+C copies, Ctrl+Shift+V pastes (browser paste),
+  // Ctrl+Shift+T new tab.
+  function desktopKeys(e) {
     if (e.type !== 'keydown' || !e.ctrlKey || !e.shiftKey) return true;
     var k = e.key.toLowerCase();
     if (k === 'c') {
-      var s = term.getSelection();
+      var s = active && active.term.getSelection();
       if (s) copyText(s).then(function (ok) { toast(ok ? 'Copied' : 'Copy failed'); });
       e.preventDefault();
       return false;
     }
     return k !== 'v';
-  });
+  }
 
   // ---------- Long-press selection (touch) ----------
   var hStart = $('hs-h-start'), hEnd = $('hs-h-end'), selbar = $('hs-selbar');
@@ -328,18 +533,19 @@
   var lp = null;       // pending long-press
 
   function geom() {
-    var r = screenEl.getBoundingClientRect();
-    return { r: r, cw: r.width / term.cols, ch: r.height / term.rows };
+    var t = active.term;
+    var r = active.pane.querySelector('.xterm-screen').getBoundingClientRect();
+    return { r: r, cw: r.width / t.cols, ch: r.height / t.rows };
   }
   function cellAt(x, y) {
-    var g = geom();
+    var g = geom(), t = active.term;
     return {
-      c: clamp(Math.floor((x - g.r.left) / g.cw), 0, term.cols - 1),
-      r: term.buffer.active.viewportY + clamp(Math.floor((y - g.r.top) / g.ch), 0, term.rows - 1)
+      c: clamp(Math.floor((x - g.r.left) / g.cw), 0, t.cols - 1),
+      r: t.buffer.active.viewportY + clamp(Math.floor((y - g.r.top) / g.ch), 0, t.rows - 1)
     };
   }
   function cmp(a, b) { return (a.r - b.r) || (a.c - b.c); }
-  function lineText(r) { var l = term.buffer.active.getLine(r); return l ? l.translateToString(false) : ''; }
+  function lineText(r) { var l = active.term.buffer.active.getLine(r); return l ? l.translateToString(false) : ''; }
   function wordAt(p) {
     var t = lineText(p.r);
     if (!t[p.c] || /\s/.test(t[p.c])) return { s: { c: p.c, r: p.r }, e: { c: p.c, r: p.r } };
@@ -349,8 +555,9 @@
     return { s: { c: a, r: p.r }, e: { c: b, r: p.r } };
   }
   function applySel() {
-    var len = (sel.e.r - sel.s.r) * term.cols + sel.e.c - sel.s.c + 1;
-    term.select(sel.s.c, sel.s.r, len);
+    var t = active.term;
+    var len = (sel.e.r - sel.s.r) * t.cols + sel.e.c - sel.s.c + 1;
+    t.select(sel.s.c, sel.s.r, len);
     placeSelUi();
   }
   function show(el, x, y, visible) {
@@ -359,15 +566,15 @@
     el.style.top = y + 'px';
   }
   function placeSelUi() {
-    if (!sel) return;
-    var g = geom();
-    var tr = termEl.getBoundingClientRect();
-    var top = term.buffer.active.viewportY;
+    if (!sel || !active) return;
+    var g = geom(), t = active.term;
+    var tr = termHost.getBoundingClientRect();
+    var top = t.buffer.active.viewportY;
     var pos = function (p, after) {
       return {
         x: g.r.left - tr.left + (p.c + (after ? 1 : 0)) * g.cw,
         y: g.r.top - tr.top + (p.r - top + 1) * g.ch,
-        vis: p.r >= top && p.r < top + term.rows
+        vis: p.r >= top && p.r < top + t.rows
       };
     };
     var a = pos(sel.s, false), b = pos(sel.e, true);
@@ -382,14 +589,15 @@
     selbar.style.top = clamp(y, 4, tr.height - bh - 4) + 'px';
   }
   function clearSelection() {
+    var had = sel;
     sel = null; anchor = null; drag = null;
     hStart.style.display = hEnd.style.display = selbar.style.display = 'none';
-    term.clearSelection();
+    if (had && active) active.term.clearSelection();
   }
 
-  termEl.addEventListener('touchstart', function (e) {
+  termHost.addEventListener('touchstart', function (e) {
     if (lp) { clearTimeout(lp.timer); lp = null; }
-    if (e.touches.length !== 1 || selbar.contains(e.target)) return;
+    if (!active || e.touches.length !== 1 || selbar.contains(e.target)) return;
     if (e.target === hStart || e.target === hEnd) {
       drag = e.target === hStart ? 'start' : 'end';
       e.preventDefault(); e.stopPropagation();
@@ -411,7 +619,7 @@
     }, 450);
   }, { capture: true, passive: false });
 
-  termEl.addEventListener('touchmove', function (e) {
+  termHost.addEventListener('touchmove', function (e) {
     var t = e.touches[0];
     if (drag && sel) {
       e.preventDefault(); e.stopPropagation();
@@ -433,7 +641,7 @@
     }
   }, { capture: true, passive: false });
 
-  termEl.addEventListener('touchend', function (e) {
+  termHost.addEventListener('touchend', function (e) {
     if (selbar.contains(e.target)) return;
     if (drag) {
       e.preventDefault(); e.stopPropagation();
@@ -444,56 +652,50 @@
     }
     if (lp) {
       clearTimeout(lp.timer);
-      if (!lp.moved && !lp.fired) {
+      if (!lp.moved && !lp.fired && active) {
         // A plain tap: clear a selection, otherwise focus the terminal (opens the keyboard).
-        if (sel) clearSelection(); else term.focus();
+        if (sel) clearSelection(); else active.term.focus();
       }
       lp = null;
     }
   }, { capture: true, passive: false });
 
-  termEl.addEventListener('touchcancel', function () {
+  termHost.addEventListener('touchcancel', function () {
     if (lp) { clearTimeout(lp.timer); lp = null; }
     if (drag) { drag = null; anchor = null; placeSelUi(); }
   }, { capture: true });
 
-  // A long-press also makes the browser fire mouse events; xterm would clear the
-  // selection on that mousedown, so swallow them while a touch selection is active.
   var lastTouch = 0;
   ['touchstart', 'touchmove', 'touchend'].forEach(function (t) {
-    termEl.addEventListener(t, function () { lastTouch = Date.now(); }, { capture: true, passive: true });
+    termHost.addEventListener(t, function () { lastTouch = Date.now(); }, { capture: true, passive: true });
   });
   ['mousedown', 'mouseup', 'click', 'dblclick'].forEach(function (t) {
-    termEl.addEventListener(t, function (e) {
+    termHost.addEventListener(t, function (e) {
       if (Date.now() - lastTouch < 1000 && (sel || (lp && lp.fired)) && !selbar.contains(e.target)) {
         e.preventDefault(); e.stopPropagation();
       }
     }, true);
   });
-
-  termEl.addEventListener('contextmenu', function (e) { if (sel || lp) e.preventDefault(); });
-  term.onScroll(placeSelUi);
-  term.onRender(placeSelUi);
-  term.onSelectionChange(function () { if (sel && !drag && !term.hasSelection()) clearSelection(); });
+  termHost.addEventListener('contextmenu', function (e) { if (sel || lp) e.preventDefault(); });
 
   onTap($('hs-sel-copy'), function () {
-    var s = term.getSelection();
+    var s = active.term.getSelection();
     copyText(s).then(function (ok) { toast(ok ? 'Copied' : 'Copy failed'); });
     clearSelection();
   });
   onTap($('hs-sel-all'), function () {
-    var buf = term.buffer.active;
-    sel = { s: { c: 0, r: 0 }, e: { c: term.cols - 1, r: buf.length - 1 } };
+    var t = active.term;
+    sel = { s: { c: 0, r: 0 }, e: { c: t.cols - 1, r: t.buffer.active.length - 1 } };
     applySel();
   });
   onTap($('hs-sel-text'), function () {
     clearSelection();
     var area = $('hs-textview-area');
-    area.value = bufferText();
+    area.value = bufferText(active.term);
     $('hs-textview').classList.add('open');
     area.scrollTop = area.scrollHeight;
   });
-  onTap($('hs-textview-close'), function () { $('hs-textview').classList.remove('open'); term.focus(); });
+  onTap($('hs-textview-close'), function () { $('hs-textview').classList.remove('open'); active.term.focus(); });
   onTap($('hs-textview-copyall'), function () {
     copyText($('hs-textview-area').value).then(function (ok) { toast(ok ? 'Copied all' : 'Copy failed'); });
   });
@@ -519,7 +721,7 @@
     var v = draft.theme[f.k] !== undefined ? String(draft.theme[f.k]) : cssVar('--' + f.k);
     if (f.type === 'color') return toHex(v);
     if (f.type === 'number') return String(parseFloat(v) || '');
-    return v.replace(/^["']|["']$/g, '');
+    return v;
   }
 
   function renderLook() {
@@ -531,24 +733,47 @@
       var id = 'hs-look-' + f.k;
       var label = document.createElement('label');
       label.htmlFor = id; label.textContent = f.label;
-      var input = document.createElement('input');
-      input.id = id; input.type = f.type;
-      if (f.min) { input.min = f.min; input.max = f.max; }
-      input.value = lookValue(f);
-      input.addEventListener('input', function () {
+      var input;
+      if (f.type === 'font') {
+        input = document.createElement('select');
+        var current = lookValue(f).replace(/'/g, '"');
+        var found = false;
+        FONTS.forEach(function (font) {
+          var o = document.createElement('option');
+          o.value = font.css; o.textContent = font.label;
+          o.style.fontFamily = font.css;
+          if (font.css === current) { o.selected = true; found = true; }
+          input.appendChild(o);
+        });
+        if (!found) {
+          var o = document.createElement('option');
+          o.value = current; o.textContent = current.split(',')[0].replace(/"/g, '') + ' (custom.css)';
+          o.selected = true;
+          input.insertBefore(o, input.firstChild);
+        }
+      } else {
+        input = document.createElement('input');
+        input.type = f.type;
+        if (f.min) { input.min = f.min; input.max = f.max; }
+        input.value = lookValue(f);
+      }
+      input.id = id;
+      var onChange = function () {
         var v = input.value.trim();
         if (!v) return;
         if (f.type === 'color' && f.alpha) v += f.alpha;
         if (f.type === 'number') v = String(clamp(parseFloat(v) || f.min, f.min, f.max));
         draft.theme[f.k] = v;
         applyTheme(draft.theme);
-      });
+      };
+      input.addEventListener('input', onChange);
+      input.addEventListener('change', onChange);
       var reset = document.createElement('button');
       reset.className = 'hs-reset'; reset.textContent = '↺'; reset.title = 'Reset';
       reset.addEventListener('click', function () {
         delete draft.theme[f.k];
         applyTheme(draft.theme);
-        input.value = lookValue(f);
+        renderLook();
       });
       row.appendChild(label); row.appendChild(input); row.appendChild(reset);
       box.appendChild(row);
@@ -561,6 +786,7 @@
     draft.connections.forEach(function (c, i) {
       var card = document.createElement('div');
       card.className = 'hs-conn';
+      card.style.borderLeft = '4px solid ' + (c.color || '#999');
       [['name', 'Name'], ['host', 'Host or IP'], ['user', 'User'], ['port', 'Port (22)'],
         ['identity_file', 'Key file (optional)']].forEach(function (pair) {
         var input = document.createElement('input');
@@ -574,6 +800,19 @@
         });
         card.appendChild(input);
       });
+      var opts = document.createElement('div');
+      opts.className = 'hs-conn-opts';
+      var color = document.createElement('input');
+      color.type = 'color'; color.value = c.color || '#999999'; color.title = 'Colour';
+      color.addEventListener('input', function () { c.color = color.value; card.style.borderLeft = '4px solid ' + c.color; });
+      var promptBox = document.createElement('input');
+      promptBox.type = 'checkbox'; promptBox.checked = c.prompt !== false;
+      promptBox.id = 'hs-prompt-' + i;
+      promptBox.addEventListener('change', function () { c.prompt = promptBox.checked; });
+      var promptLabel = document.createElement('label');
+      promptLabel.htmlFor = promptBox.id; promptLabel.textContent = 'Prompt';
+      opts.appendChild(color); opts.appendChild(promptBox); opts.appendChild(promptLabel);
+      card.appendChild(opts);
       var del = document.createElement('button');
       del.className = 'hs-btn hs-del'; del.textContent = 'Delete';
       del.addEventListener('click', function () { draft.connections.splice(i, 1); renderConnList(); });
@@ -582,10 +821,11 @@
     });
   }
   $('hs-conn-add').addEventListener('click', function () {
-    draft.connections.push({ name: '', host: '', user: '', port: null, identity_file: '' });
+    draft.connections.push({ id: randomId(), name: '', host: '', user: '', port: null, identity_file: '',
+      color: randomColor(), prompt: true });
     renderConnList();
-    var inputs = $('hs-conn-list').querySelectorAll('input');
-    if (inputs.length) inputs[inputs.length - 5].focus();
+    var cards = $('hs-conn-list').querySelectorAll('.hs-conn');
+    cards[cards.length - 1].querySelector('input').focus();
   });
 
   function rowsToText(rows) { return (rows || []).map(function (r) { return r.join(' '); }).join('\n'); }
@@ -626,6 +866,7 @@
 
   function openSettings() {
     clearSelection();
+    closeMenu();
     draft = clone(settings);
     delete draft.public_key;
     renderConnList();
@@ -635,17 +876,16 @@
     $('hs-pubkey').value = settings.public_key || '(no key yet)';
     $('hs-settings-error').textContent = '';
     panel.classList.add('open');
-    term.blur();
+    if (active) active.term.blur();
   }
-  function closeSettings() { panel.classList.remove('open'); draft = null; term.focus(); }
-
-  onTap($('hs-gear'), function () { if (panel.classList.contains('open')) cancelSettings(); else openSettings(); });
+  function closeSettings() { panel.classList.remove('open'); draft = null; if (active) active.term.focus(); }
   function cancelSettings() {
     applyTheme(settings.theme);
     renderKeys(settings.keys);
     applyLayout(settings.layout);
     closeSettings();
   }
+  onTap($('hs-gear'), function () { if (panel.classList.contains('open')) cancelSettings(); else openSettings(); });
   $('hs-settings-cancel').addEventListener('click', cancelSettings);
   $('hs-settings-save').addEventListener('click', async function () {
     var body = clone(draft);
@@ -659,7 +899,6 @@
       if (!r.ok) { $('hs-settings-error').textContent = data.error || 'Saving failed'; return; }
       data.public_key = settings.public_key;
       settings = data;
-      rebuildConnSelect();
       applyTheme(settings.theme);
       renderKeys(settings.keys);
       applyLayout(settings.layout);
@@ -671,24 +910,30 @@
   });
 
   // ---------- Top bar ----------
-  onTap($('hs-reconnect'), function () { connect(); term.focus(); });
-  onTap($('hs-kbd'), function () { term.focus(); });
+  onTap($('hs-new'), function () { if (menu.classList.contains('open')) closeMenu(); else openMenu(); });
+  onTap($('hs-kbd'), function () { if (active) active.term.focus(); });
 
-  // ---------- Layout and start ----------
-  if (window.ResizeObserver) new ResizeObserver(function () { fitNow(); placeSelUi(); }).observe(termEl);
-  if (window.visualViewport) {
-    var vv = window.visualViewport;
-    var onVV = function () { document.body.style.height = vv.height + 'px'; window.scrollTo(0, 0); fitNow(); };
-    vv.addEventListener('resize', onVV);
-    onVV();
-  }
-  window.addEventListener('resize', fitNow);
+  // ---------- Start ----------
+  if (window.ResizeObserver) new ResizeObserver(function () { if (active) fitTab(active); placeSelUi(); }).observe(termHost);
 
   applyLayout(settings.layout);
   applyTheme(settings.theme);
   renderKeys(settings.keys);
-  rebuildConnSelect();
-  fitNow();
-  connect();
-  term.focus();
+
+  var sessions = [];
+  try {
+    var sr = await fetch(base + 'api/sessions', { cache: 'no-store' });
+    if (sr.ok) sessions = await sr.json();
+  } catch (e) { /* none */ }
+  sessions.forEach(function (s) { makeTab(s.id, s.conn); });
+  renderTabs();
+  if (!tabs.length) {
+    newTab('');
+  } else {
+    var want = store.get('hs-active');
+    activate(tabs.filter(function (t) { return t.sid === want; })[0] || tabs[tabs.length - 1]);
+  }
+  fitViewport();
+  window.hsTabs = tabs;
+  Object.defineProperty(window, 'hsTerm', { get: function () { return active && active.term; } });
 })();
