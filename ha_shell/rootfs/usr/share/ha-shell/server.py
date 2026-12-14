@@ -231,29 +231,85 @@ async def session_history(request):
     return web.Response(text=out.rstrip("\n") + "\n", content_type="text/plain")
 
 
+SHELLS = {"bash", "sh", "ash", "dash", "zsh", "fish", "hs-session"}
+
+
 class Scroller:
     """Scrolls a session through tmux's own history (copy mode); typing leaves it again."""
 
-    def __init__(self, sid):
+    def __init__(self, sid, ws):
         self.target = f"=hs-{sid}:"
+        self.ws = ws
         self.copy = False
         self.lock = asyncio.Lock()
 
+    async def _state(self, repair=True):
+        _, out = await tmux(
+            "display-message", "-p", "-t", self.target,
+            "#{alternate_on}|#{pane_in_mode}|#{scroll_position}|#{history_size}|"
+            "#{pane_height}|#{pane_current_command}|#{pane_tty}")
+        parts = (out.strip().split("|") + [""] * 7)[:7]
+        num = lambda v: int(v) if v.isdigit() else 0
+        st = {"alt": parts[0] == "1", "mode": parts[1] == "1", "pos": num(parts[2]),
+              "hist": num(parts[3]), "rows": num(parts[4]), "cmd": parts[5], "tty": parts[6]}
+        if not st["mode"]:
+            st["pos"] = 0
+        if repair and st["alt"] and st["cmd"] in SHELLS and st["tty"].startswith("/dev/"):
+            # A full-screen program ended without leaving the alternate screen (crash,
+            # dropped ssh…). Only a shell is running, so switch back to the normal screen,
+            # where the history is.
+            try:
+                with open(st["tty"], "wb", buffering=0) as tty:
+                    tty.write(b"\x1b[?1047l")
+                await asyncio.sleep(0.05)
+                return await self._state(repair=False)
+            except OSError:
+                pass
+        return st
+
+    async def _send_state(self, st):
+        if not self.ws.closed:
+            await self.ws.send_bytes(b"3" + json.dumps(
+                {"pos": st["pos"], "hist": 0 if st["alt"] else st["hist"],
+                 "rows": st["rows"]}).encode())
+
+    async def _scroll(self, st, lines):
+        n = str(min(abs(lines), 100000))
+        if lines < 0:
+            if not st["mode"]:
+                await tmux("copy-mode", "-e", "-t", self.target)
+            await tmux("send-keys", "-t", self.target, "-X", "-N", n, "scroll-up")
+            self.copy = True
+        elif st["mode"]:
+            await tmux("send-keys", "-t", self.target, "-X", "-N", n, "scroll-down")
+
     async def scroll(self, lines):
         async with self.lock:
-            _, out = await tmux("display-message", "-p", "-t", self.target,
-                                "#{alternate_on} #{pane_in_mode}")
-            alt, in_mode = (out.split() + ["0", "0"])[:2]
-            n = str(min(abs(lines), 500))
-            if alt == "1":  # full-screen program (less, man, htop…): arrow keys
-                await tmux("send-keys", "-t", self.target, "-N", n, "Up" if lines < 0 else "Down")
-            elif lines < 0:
-                if in_mode != "1":
-                    await tmux("copy-mode", "-e", "-t", self.target)
-                await tmux("send-keys", "-t", self.target, "-X", "-N", n, "scroll-up")
-                self.copy = True
-            elif in_mode == "1":
-                await tmux("send-keys", "-t", self.target, "-X", "-N", n, "scroll-down")
+            st = await self._state()
+            if st["alt"]:  # full-screen program (less, man, htop…): arrow keys
+                await tmux("send-keys", "-t", self.target, "-N", str(min(abs(lines), 500)),
+                           "Up" if lines < 0 else "Down")
+                return
+            await self._scroll(st, lines)
+            await self._send_state(await self._state())
+
+    async def goto(self, pos):
+        """Scroll so that `pos` lines of history are below the screen (0 = bottom)."""
+        async with self.lock:
+            st = await self._state()
+            if st["alt"]:
+                return
+            pos = max(0, min(int(pos), st["hist"]))
+            if pos == 0 and st["mode"]:
+                await tmux("send-keys", "-t", self.target, "-X", "cancel")
+                self.copy = False
+            elif pos != st["pos"]:
+                await self._scroll(st, st["pos"] - pos)
+            await self._send_state(await self._state())
+
+    async def report(self):
+        async with self.lock:
+            await self._send_state(await self._state())
 
     async def leave(self):
         if self.copy:
@@ -325,7 +381,7 @@ async def terminal(request):
             await ws.send_bytes(b"0" + data)
 
     pump_task = asyncio.create_task(pump())
-    scroller = Scroller(sid)
+    scroller = Scroller(sid, ws)
     try:
         async for msg in ws:
             if msg.type not in (WSMsgType.TEXT, WSMsgType.BINARY):
@@ -337,9 +393,15 @@ async def terminal(request):
                 os.write(fd, body)
             elif cmd == b"2":
                 try:
-                    await scroller.scroll(int(json.loads(body)["scroll"]))
+                    req = json.loads(body)
+                    if "goto" in req:
+                        await scroller.goto(int(req["goto"]))
+                    else:
+                        await scroller.scroll(int(req["scroll"]))
                 except (ValueError, KeyError, TypeError):
                     pass
+            elif cmd == b"3":
+                await scroller.report()
             elif cmd == b"1":
                 try:
                     size = json.loads(body)

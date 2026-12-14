@@ -36,6 +36,10 @@
   --hs-key-font-size: 15px;
   --hs-ui-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --hs-panel-background: #1c1c1c;
+  --hs-scrollbar-width: 10px;
+  --hs-scrollbar-track: rgba(255, 255, 255, 0.05);
+  --hs-scrollbar-thumb: rgba(255, 255, 255, 0.35);
+  --hs-scrollbar-thumb-active: rgba(255, 255, 255, 0.6);
   --hs-accent: #4a90d9;
 }
 * { box-sizing: border-box; }
@@ -87,7 +91,21 @@ button { font-family: inherit; }
   position: relative; isolation: isolate; flex: 1 1 auto; min-height: 0; padding: 4px 0 0 4px;
   -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
 }
-.hs-pane { position: absolute; inset: 4px 0 0 4px; display: none; }
+.hs-pane { position: absolute; inset: 4px calc(var(--hs-scrollbar-width) + 2px) 0 4px; display: none; }
+body.hs-mobile { --hs-scrollbar-width: 18px; }
+
+/* Scroll bar: position in the session's history; drag it, or tap above/below the thumb */
+#hs-scroll {
+  position: absolute; top: 4px; bottom: 4px; right: 0; width: var(--hs-scrollbar-width); z-index: 5;
+  display: none; background: var(--hs-scrollbar-track); border-radius: 999px; touch-action: none;
+  cursor: pointer;
+}
+#hs-scroll.show { display: block; }
+#hs-scroll-thumb {
+  position: absolute; left: 2px; right: 2px; min-height: 36px; border-radius: 999px;
+  background: var(--hs-scrollbar-thumb); transition: background-color .15s ease;
+}
+#hs-scroll:hover #hs-scroll-thumb, #hs-scroll.dragging #hs-scroll-thumb { background: var(--hs-scrollbar-thumb-active); }
 .hs-pane.active { display: block; }
 .hs-pane .xterm { height: 100%; }
 
@@ -211,6 +229,7 @@ body.hs-desktop #hs-settings { left: auto; width: 420px; max-height: none; botto
 </div>
 <div id="hs-newmenu"></div>
 <div id="hs-term">
+  <div id="hs-scroll"><div id="hs-scroll-thumb"></div></div>
   <div class="hs-handle start" id="hs-h-start"></div>
   <div class="hs-handle end" id="hs-h-end"></div>
   <div id="hs-selbar">

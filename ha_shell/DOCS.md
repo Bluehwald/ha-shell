@@ -42,7 +42,8 @@ landscape the bars get more compact, and the tab bar hides while the keyboard is
 
 - **Ctrl / Alt** are sticky: tap once to arm them for the next key, tap again to lock them,
   and a third time to release them.
-- **Scrolling:** swipe up or down; a quick flick keeps scrolling. You scroll through the
+- **Scrolling:** swipe up or down (a quick flick keeps scrolling), or drag the scroll bar on
+  the right; tapping its track jumps there. You scroll through the
   session's history (10,000 lines); typing anything jumps back to the bottom. In full-screen
   programs like `less` or `htop`, swiping moves line by line.
 - **Selecting text:** hold your finger still on a word for half a second to select it,

@@ -286,6 +286,8 @@
     renderTabs();
     if (tab.el) tab.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     store.set('hs-active', tab.sid);
+    renderScrollbar();
+    requestScrollState(tab);
     fitTab(tab);
     if (!tab.started) connectTab(tab);
     tab.term.focus();
@@ -346,10 +348,17 @@
       tab.connected = true;
       fitTab(tab);
       ws.send(enc.encode(JSON.stringify({ AuthToken: '', columns: tab.term.cols, rows: tab.term.rows })));
+      setTimeout(function () { requestScrollState(tab); }, 800);
     };
     ws.onmessage = function (ev) {
       var d = new Uint8Array(ev.data);
-      if (d.length && d[0] === 48) tab.term.write(d.subarray(1));
+      if (!d.length) return;
+      if (d[0] === 48) tab.term.write(d.subarray(1));
+      else if (d[0] === 51) { // '3': scroll position in tmux's history
+        if (tab === active && barDrag) return; // the finger decides while dragging
+        try { tab.scrollState = JSON.parse(dec.decode(d.subarray(1))); } catch (e) { return; }
+        if (tab === active) renderScrollbar();
+      }
     };
     ws.onclose = async function () {
       tab.connected = false;
@@ -652,7 +661,7 @@
 
   termHost.addEventListener('touchstart', function (e) {
     if (lp) { clearTimeout(lp.timer); lp = null; }
-    if (!active || e.touches.length !== 1 || selbar.contains(e.target)) return;
+    if (!active || e.touches.length !== 1 || selbar.contains(e.target) || scrollEl.contains(e.target)) return;
     if (e.target === hStart || e.target === hEnd) {
       drag = e.target === hStart ? 'start' : 'end';
       e.preventDefault(); e.stopPropagation();
@@ -710,7 +719,7 @@
   }, { capture: true, passive: false });
 
   termHost.addEventListener('touchend', function (e) {
-    if (selbar.contains(e.target)) return;
+    if (selbar.contains(e.target) || scrollEl.contains(e.target)) return;
     if (drag) {
       e.preventDefault(); e.stopPropagation();
       drag = null; anchor = null;
@@ -791,6 +800,71 @@
   onTap($('hs-textview-copyall'), function () {
     copyText($('hs-textview-area').value).then(function (ok) { toast(ok ? 'Copied all' : 'Copy failed'); });
   });
+
+  // ---------- Scroll bar ----------
+  var scrollEl = $('hs-scroll'), thumb = $('hs-scroll-thumb');
+  var barDrag = null; // { offset, until }
+  function requestScrollState(tab) {
+    if (tab && tab.connected && tab.ws) tab.ws.send(enc.encode('3'));
+  }
+  function barGeom(st) {
+    var H = scrollEl.clientHeight;
+    var total = st.hist + st.rows;
+    var th = Math.max(36, Math.min(H, H * st.rows / Math.max(total, 1)));
+    return { H: H, th: th, range: Math.max(1, H - th) };
+  }
+  function renderScrollbar() {
+    var st = active && active.scrollState;
+    if (!st || !st.hist) { scrollEl.classList.remove('show'); return; }
+    scrollEl.classList.add('show');
+    var g = barGeom(st);
+    thumb.style.height = g.th + 'px';
+    thumb.style.top = ((1 - st.pos / st.hist) * g.range) + 'px';
+  }
+  var gotoQueued = false;
+  function barMoveTo(clientY) {
+    var st = active && active.scrollState;
+    if (!st || !st.hist) return;
+    var g = barGeom(st);
+    var top = clamp(clientY - scrollEl.getBoundingClientRect().top - barDrag.offset, 0, g.range);
+    st.pos = Math.round((1 - top / g.range) * st.hist);
+    renderScrollbar();
+    if (gotoQueued) return;
+    gotoQueued = true;
+    requestAnimationFrame(function () {
+      gotoQueued = false;
+      if (active && active.connected) active.ws.send(enc.encode('2' + JSON.stringify({ goto: active.scrollState.pos })));
+    });
+  }
+  scrollEl.addEventListener('pointerdown', function (e) {
+    var st = active && active.scrollState;
+    if (!st || !st.hist) return;
+    e.preventDefault(); e.stopPropagation();
+    clearSelection();
+    var tr = thumb.getBoundingClientRect();
+    // Grab the thumb where it was touched; touching the track centres the thumb there.
+    var offset = (e.clientY >= tr.top && e.clientY <= tr.bottom) ? e.clientY - tr.top : tr.height / 2;
+    barDrag = { offset: offset };
+    scrollEl.classList.add('dragging');
+    try { scrollEl.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    barMoveTo(e.clientY);
+  });
+  scrollEl.addEventListener('pointermove', function (e) { if (barDrag) { e.preventDefault(); barMoveTo(e.clientY); } });
+  var endBarDrag = function () {
+    if (!barDrag) return;
+    barDrag = null;
+    scrollEl.classList.remove('dragging');
+    setTimeout(function () { requestScrollState(active); }, 150);
+  };
+  scrollEl.addEventListener('pointerup', endBarDrag);
+  scrollEl.addEventListener('pointercancel', endBarDrag);
+  ['touchstart', 'touchmove', 'touchend', 'mousedown', 'click'].forEach(function (t) {
+    scrollEl.addEventListener(t, function (e) { e.stopPropagation(); if (t !== 'click' && e.cancelable) e.preventDefault(); }, { passive: false });
+  });
+  // Keep the bar current while output arrives (history grows).
+  setInterval(function () {
+    if (active && !document.hidden && !barDrag) requestScrollState(active);
+  }, 1500);
 
   // ---------- Settings panel ----------
   var panel = $('hs-settings');

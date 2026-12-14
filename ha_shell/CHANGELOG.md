@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.2
+
+- Scroll bar on the right (wider on mobile): shows the position in the session's history; drag
+  it, or tap the track to jump
+- Fix: swiping sent arrow keys when a full-screen program had left the terminal in its
+  alternate screen; HA Shell now switches back to the normal screen when only a shell runs
+
 ## 0.4.1
 
 - Keyboard suggestions and autocorrect are off in the terminal; on Android the keyboard now
