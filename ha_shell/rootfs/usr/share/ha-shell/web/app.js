@@ -251,6 +251,16 @@
     var fit = new FitAddon.FitAddon();
     term.loadAddon(fit);
     term.open(pane);
+    // No keyboard suggestions/autocorrect: on Android, autocomplete="off" makes the keyboard
+    // send plain characters instead of "composing" words (which can jam terminal input).
+    var ta = pane.querySelector('.xterm-helper-textarea');
+    if (ta) {
+      ta.setAttribute('autocomplete', 'off');
+      ta.setAttribute('autocorrect', 'off');
+      ta.setAttribute('autocapitalize', 'none');
+      ta.setAttribute('spellcheck', 'false');
+      ta.setAttribute('enterkeyhint', 'enter');
+    }
     var tab = { sid: sid, conn: conn, pane: pane, term: term, fit: fit, ws: null, connected: false, started: false };
     term.attachCustomKeyEventHandler(desktopKeys);
     term.onData(function (data) {
@@ -993,7 +1003,13 @@
 
   // ---------- Top bar ----------
   onTap($('hs-new'), function () { if (menu.classList.contains('open')) closeMenu(); else openMenu(); });
-  onTap($('hs-kbd'), function () { if (active) active.term.focus(); });
+  // ⌨ also resets the keyboard's input state, in case it ever gets stuck.
+  onTap($('hs-kbd'), function () {
+    if (!active) return;
+    var ta = active.pane.querySelector('.xterm-helper-textarea');
+    if (ta && document.activeElement === ta) { ta.blur(); setTimeout(function () { active.term.focus(); }, 50); }
+    else active.term.focus();
+  });
 
   // ---------- Start ----------
   if (window.ResizeObserver) new ResizeObserver(function () { if (active) fitTab(active); placeSelUi(); }).observe(termHost);

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+- Keyboard suggestions and autocorrect are off in the terminal; on Android the keyboard now
+  sends plain characters instead of composing words, which could jam input
+- ⌨ also resets the keyboard's input state if it ever gets stuck
+
 ## 0.4.0
 
 - Tab bar stays visible while the on-screen keyboard is open
