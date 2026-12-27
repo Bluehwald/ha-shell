@@ -234,6 +234,28 @@ async def session_history(request):
 SHELLS = {"bash", "sh", "ash", "dash", "zsh", "fish", "hs-session"}
 
 
+def only_shell_running(pane_pid):
+    """Is nothing but a shell in the pane's foreground? tmux names just the job's leader, so
+    `git log | less` can show up as "bash" there while less is still running."""
+    def stat(pid):
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            head, tail = f.read().rsplit(")", 1)
+        return head.split("(", 1)[1], tail.split()
+    try:
+        foreground = stat(pane_pid)[1][5]  # tpgid
+    except (OSError, IndexError):
+        return False
+    names = set()
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            name, fields = stat(pid)
+        except (OSError, IndexError):
+            continue  # ended meanwhile
+        if fields[2] == foreground and fields[0] != "Z":
+            names.add(name)
+    return bool(names) and names <= SHELLS
+
+
 class Scroller:
     """Scrolls a session through tmux's own history (copy mode); typing leaves it again."""
 
@@ -247,14 +269,15 @@ class Scroller:
         _, out = await tmux(
             "display-message", "-p", "-t", self.target,
             "#{alternate_on}|#{pane_in_mode}|#{scroll_position}|#{history_size}|"
-            "#{pane_height}|#{pane_current_command}|#{pane_tty}")
-        parts = (out.strip().split("|") + [""] * 7)[:7]
+            "#{pane_height}|#{pane_current_command}|#{pane_tty}|#{pane_pid}")
+        parts = (out.strip().split("|") + [""] * 8)[:8]
         num = lambda v: int(v) if v.isdigit() else 0
         st = {"alt": parts[0] == "1", "mode": parts[1] == "1", "pos": num(parts[2]),
               "hist": num(parts[3]), "rows": num(parts[4]), "cmd": parts[5], "tty": parts[6]}
         if not st["mode"]:
             st["pos"] = 0
-        if repair and st["alt"] and st["cmd"] in SHELLS and st["tty"].startswith("/dev/"):
+        if (repair and st["alt"] and st["cmd"] in SHELLS and st["tty"].startswith("/dev/")
+                and only_shell_running(parts[7])):
             # A full-screen program ended without leaving the alternate screen (crash,
             # dropped ssh…). Only a shell is running, so switch back to the normal screen,
             # where the history is.
@@ -345,6 +368,9 @@ async def terminal(request):
         await ws.close()
         return ws
     args = [sid, conn, str(cols), str(rows)]
+    # The page may have been left while scrolled up. The session is then still in copy mode,
+    # which would swallow the first keys typed.
+    await tmux("send-keys", "-t", f"=hs-{sid}:", "-X", "cancel")
 
     pid, fd = pty.fork()
     if pid == 0:

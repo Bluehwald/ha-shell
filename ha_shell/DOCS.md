@@ -38,7 +38,8 @@ Everything is saved in `settings.json` in the app's config folder
 ## Mobile
 
 The key bar stays visible above the on-screen keyboard, in portrait and landscape. In
-landscape the bars get more compact, and the tab bar hides while the keyboard is open.
+landscape the bars get more compact; while the keyboard is open there, the tab bar hides and
+all keys share one line.
 
 - **Ctrl / Alt** are sticky: tap once to arm them for the next key, tap again to lock them,
   and a third time to release them.
@@ -48,8 +49,10 @@ landscape the bars get more compact, and the tab bar hides while the keyboard is
   programs like `less` or `htop`, swiping moves line by line.
 - **Selecting text:** hold your finger still on a word for half a second to select it,
   then drag the handles (or keep your finger down and drag) to extend the selection. The bubble
-  offers **Copy**, **All**, and **Text**, which opens the session's full history as plain text.
-- **Paste:** use your keyboard's clipboard or paste function.
+  offers **Copy**, **Paste**, **All**, and **Text**, which opens the session's full history as
+  plain text.
+- **Paste:** use **Paste** in that bubble or your keyboard's clipboard. Where the app does not
+  let HA Shell read the clipboard, **Paste** opens a text field to paste into.
 
 ## Desktop
 
