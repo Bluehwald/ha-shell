@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.3
+
+- Mobile: every letter goes to the shell at once. The black box around the current word is gone,
+  and Ctrl+C, Tab, arrows and the key bar work in the middle of a word
+- Fix: text typed after deleting part of a word could arrive garbled
+- Fix: after reopening HA Shell while scrolled up, the first word typed was lost
+- Tapping the terminal opens the on-screen keyboard again after it was hidden
+- Fix: after selecting text, the next swipe extended the selection instead of scrolling
+- Landscape with the keyboard open: the tab bar hides and all keys share one line, which leaves
+  room for several lines of the terminal
+- Fix: swiping did nothing in `less`: the full version is now included, and programs at the
+  end of a pipe (e.g. `git log | less`) are recognised
+- Scrolling clears a selection, which used to stay in place while the text moved
+- Copy keeps the keyboard open, and the selection bubble has a Paste button
+
 ## 0.4.2
 
 - Scroll bar on the right (wider on mobile): shows the position in the session's history; drag

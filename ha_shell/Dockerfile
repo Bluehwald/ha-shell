@@ -7,7 +7,7 @@ ARG XTERM_FIT_VERSION=0.10.0
 ARG FONTSOURCE_VERSION=5.3.1
 
 RUN apk add --no-cache \
-        bash bash-completion coreutils curl git jq nano openssh-client tmux vim \
+        bash bash-completion coreutils curl git jq less nano openssh-client tmux vim \
         python3 py3-aiohttp \
     && mkdir -p /usr/share/ha-shell/web/vendor \
     && cd /tmp \

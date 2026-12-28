@@ -93,6 +93,14 @@ button { font-family: inherit; }
 }
 .hs-pane { position: absolute; inset: 4px calc(var(--hs-scrollbar-width) + 2px) 0 4px; display: none; }
 body.hs-mobile { --hs-scrollbar-width: 18px; }
+/* xterm.js replaces the text elements whenever it redraws. A touch that began on one would then
+   never report its end, so touches start on the lasting element behind them. */
+body.hs-mobile .xterm-rows * { pointer-events: none; }
+.hs-input {
+  position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0;
+  opacity: 0; resize: none; overflow: hidden; pointer-events: none; font-size: 16px;
+}
+body.hs-desktop .hs-input { display: none; }
 
 /* Scroll bar: position in the session's history; drag it, or tap above/below the thumb */
 #hs-scroll {
@@ -130,6 +138,11 @@ body.hs-desktop #hs-keys, body.hs-desktop .hs-mobile-only { display: none !impor
 body.hs-compact { --hs-key-height: 32px; }
 body.hs-compact #hs-top { padding: 3px 6px; }
 body.hs-compact .hs-btn, body.hs-compact .hs-tab { height: 28px; }
+/* Hardly any height (landscape with the keyboard open): no tab bar, all keys in one line */
+body.hs-tiny { --hs-key-height: 28px; --hs-key-font-size: 12px; }
+body.hs-tiny #hs-top { display: none; }
+body.hs-tiny #hs-keys { display: flex; padding: 0; }
+body.hs-tiny .hs-keyrow { flex: 1 1 0; min-width: 0; }
 
 /* Long-press selection */
 .hs-handle {
@@ -154,6 +167,9 @@ body.hs-compact .hs-btn, body.hs-compact .hs-tab { height: 28px; }
   padding: 12px; background: rgba(0, 0, 0, 0.85); z-index: 30;
 }
 .hs-modal.open { display: flex; }
+/* The body is as tall as the part above the on-screen keyboard; keep the buttons inside it. */
+body { position: relative; }
+#hs-paste { position: absolute; }
 .hs-modal textarea {
   flex: 1 1 auto; width: 100%; font-family: var(--term-font-family); font-size: 13px;
   background: var(--term-background); color: var(--term-foreground);
@@ -229,11 +245,17 @@ body.hs-desktop #hs-settings { left: auto; width: 420px; max-height: none; botto
 </div>
 <div id="hs-newmenu"></div>
 <div id="hs-term">
+  <!-- Receives the on-screen keyboard's text on mobile (see "Text input on mobile" in app.js) -->
+  <textarea class="hs-input" id="hs-input" rows="1" autocomplete="off" autocorrect="off" autocapitalize="none"
+    spellcheck="false" enterkeyhint="enter" aria-label="Terminal input"></textarea>
+  <textarea class="hs-input" id="hs-input-2" rows="1" autocomplete="off" autocorrect="off" autocapitalize="none"
+    spellcheck="false" enterkeyhint="enter" aria-label="Terminal input"></textarea>
   <div id="hs-scroll"><div id="hs-scroll-thumb"></div></div>
   <div class="hs-handle start" id="hs-h-start"></div>
   <div class="hs-handle end" id="hs-h-end"></div>
   <div id="hs-selbar">
     <button id="hs-sel-copy">Copy</button>
+    <button id="hs-sel-paste">Paste</button>
     <button id="hs-sel-all">All</button>
     <button id="hs-sel-text">Text</button>
   </div>
@@ -246,6 +268,15 @@ body.hs-desktop #hs-settings { left: auto; width: 420px; max-height: none; botto
   <div class="hs-row">
     <button class="hs-btn" id="hs-textview-copyall">Copy all</button>
     <button class="hs-btn" id="hs-textview-close">Close</button>
+  </div>
+</div>
+
+<div class="hs-modal" id="hs-paste">
+  <div class="hs-hint">Long-press in the field and choose Paste.</div>
+  <textarea id="hs-paste-area" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea>
+  <div class="hs-row">
+    <button class="hs-btn" id="hs-paste-cancel">Cancel</button>
+    <button class="hs-btn primary" id="hs-paste-insert">Insert</button>
   </div>
 </div>
 

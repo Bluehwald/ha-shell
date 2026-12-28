@@ -44,6 +44,8 @@
   }
 
   var termHost = $('hs-term');
+  var kbdFields = [$('hs-input'), $('hs-input-2')];
+  var kbd = kbdFields[0]; // the field in use, see resetField
   var tabs = [];
   var active = null;
   var toastTimer = null;
@@ -173,7 +175,7 @@
       avail = Math.min(avail, window.visualViewport.height);
       shift += window.visualViewport.offsetTop;
     }
-    avail = Math.max(120, Math.round(avail));
+    avail = Math.max(60, Math.round(avail));
     document.body.style.transform = shift ? 'translateY(' + Math.round(shift) + 'px)' : '';
 
     var orient = window.innerWidth > window.innerHeight ? 'landscape' : 'portrait';
@@ -185,6 +187,8 @@
     document.body.style.height = avail + 'px';
     document.body.classList.toggle('hs-kbd-open', kbdOpen);
     document.body.classList.toggle('hs-compact', mobileLayout && (avail < 420 || orient === 'landscape'));
+    // Landscape with the keyboard open: only the terminal and a single row of keys fit.
+    document.body.classList.toggle('hs-tiny', mobileLayout && avail < 200);
     if (window.scrollY) window.scrollTo(0, 0);
     if (active) fitTab(active);
   }
@@ -251,22 +255,9 @@
     var fit = new FitAddon.FitAddon();
     term.loadAddon(fit);
     term.open(pane);
-    // No keyboard suggestions/autocorrect: on Android, autocomplete="off" makes the keyboard
-    // send plain characters instead of "composing" words (which can jam terminal input).
-    var ta = pane.querySelector('.xterm-helper-textarea');
-    if (ta) {
-      ta.setAttribute('autocomplete', 'off');
-      ta.setAttribute('autocorrect', 'off');
-      ta.setAttribute('autocapitalize', 'none');
-      ta.setAttribute('spellcheck', 'false');
-      ta.setAttribute('enterkeyhint', 'enter');
-    }
     var tab = { sid: sid, conn: conn, pane: pane, term: term, fit: fit, ws: null, connected: false, started: false };
     term.attachCustomKeyEventHandler(desktopKeys);
-    term.onData(function (data) {
-      if (!tab.connected) { if (data === '\r') connectTab(tab); return; }
-      send(tab, data.length > 1 && !anyMod() ? data : applyMods(data));
-    });
+    term.onData(function (data) { typeData(tab, data); });
     term.onResize(function () { sendResize(tab); });
     term.onScroll(function () { if (tab === active) placeSelUi(); });
     term.onRender(function () { if (tab === active) placeSelUi(); });
@@ -290,7 +281,8 @@
     requestScrollState(tab);
     fitTab(tab);
     if (!tab.started) connectTab(tab);
-    tab.term.focus();
+    resetField();
+    focusTerm();
   }
 
   function newTab(conn) {
@@ -325,6 +317,10 @@
     removeTab(tab);
   }
 
+  function typeData(tab, data) {
+    if (!tab.connected) { if (data === '\r') connectTab(tab); return; }
+    send(tab, data.length > 1 && !anyMod() ? data : applyMods(data));
+  }
   function send(tab, data) { if (tab.connected && tab.ws) tab.ws.send(enc.encode('0' + data)); }
   function sendResize(tab) {
     if (tab.connected && tab.ws) {
@@ -441,8 +437,9 @@
     F1: 'P', F2: 'Q', F3: 'R', F4: 'S' };
   var LITERAL_LABELS = { '-': '—' };
 
-  function keySequence(tok) {
+  function keySequence(tok, held) {
     var used = consumeMods();
+    if (held) { used.ctrl = used.ctrl || held.ctrl; used.alt = used.alt || held.alt; }
     var m = 1 + (used.alt ? 2 : 0) + (used.ctrl ? 4 : 0);
     var appCursor = active && active.term.modes && active.term.modes.applicationCursorKeysMode;
     if (LETTER[tok]) {
@@ -463,7 +460,107 @@
     clearSelection();
     if (LETTER[tok] || TILDE[tok] || LABELS[tok]) send(active, keySequence(tok));
     else send(active, applyMods(tok));
+    resetField();
   }
+
+  // ---------- Text input on mobile ----------
+  // Phone keyboards "compose" words: the text under the cursor stays provisional until space or
+  // Enter, and xterm.js only passes it on then. Ctrl+C, Tab, arrows… would overtake it. So on
+  // mobile we use our own field and send every change at once: what disappeared from the end of
+  // the field is deleted with backspaces, what is new is typed.
+  var sent = ''; // the field's text as far as the shell has received it
+  // Start with an empty field. Keyboards keep their own copy of the text and may later put a word
+  // in the wrong place if the field is emptied under them (seen with Samsung Keyboard), so change
+  // over to a second, empty field instead: for the keyboard that is a new start, and it stays open.
+  // After Enter this is needed even for an empty field: the keyboard believes it now holds a
+  // line break and would be off by one character from then on.
+  function resetField(always) {
+    sent = '';
+    if (!kbd.value && !always) return;
+    var used = kbd;
+    if (document.activeElement === used) {
+      kbd = kbdFields[used === kbdFields[0] ? 1 : 0];
+      kbd.value = '';
+      kbd.focus({ preventScroll: true });
+    }
+    used.value = '';
+  }
+  function focusTerm() {
+    if (!active) return;
+    if (!mobileLayout) { active.term.focus(); return; }
+    // xterm.js draws no cursor until its own field had the focus once.
+    if (!active.cursorShown) { active.cursorShown = true; active.term.focus(); }
+    kbd.focus({ preventScroll: true });
+  }
+  // Android opens the keyboard only when a field gains focus, not when it already has it.
+  function reopenKeyboard() {
+    if (document.activeElement === kbd) { kbd.blur(); setTimeout(focusTerm, 50); } else focusTerm();
+  }
+  function showCursorFocus() {
+    var on = document.activeElement === kbd;
+    tabs.forEach(function (t) { t.term.options.cursorInactiveStyle = on ? 'block' : 'outline'; });
+  }
+  // Listens on both fields; the one not in use only reports leftovers of its last word.
+  function onField(type, handler) {
+    kbdFields.forEach(function (f) {
+      f.addEventListener(type, function (e) { if (f === kbd) handler(e); });
+    });
+  }
+  onField('focus', showCursorFocus);
+  onField('blur', showCursorFocus);
+
+  onField('input', function (e) {
+    var before = Array.from(sent), now = Array.from(kbd.value), same = 0;
+    while (same < before.length && same < now.length && before[same] === now[same]) same++;
+    var gone = before.length - same, text = now.slice(same).join('');
+    sent = kbd.value;
+    if (!active || (!gone && !text)) return;
+    if (sel) clearSelection();
+    var modified = anyMod();
+    if (gone) {
+      if (text) send(active, '\x7f'.repeat(gone)); else typeData(active, '\x7f'.repeat(gone));
+    }
+    if (text.length > 1 && /\n/.test(text)) active.term.paste(text); // several lines at once: a paste
+    else if (text) typeData(active, text.replace(/\n/g, '\r'));
+    // Start afresh once the shell's line no longer ends with the field's text.
+    if (modified || /\n/.test(text) || (!e.isComposing && kbd.value.length > 500)) resetField();
+  });
+
+  onField('paste', function (e) {
+    var text = e.clipboardData && e.clipboardData.getData('text/plain');
+    if (!text || !active) return;
+    e.preventDefault();
+    pasteText(text);
+  });
+
+  // Nothing (left) in the field: the keyboard cannot delete there, but the shell can.
+  onField('beforeinput', function (e) {
+    if (e.inputType === 'deleteContentBackward' && !kbd.value && active) {
+      e.preventDefault();
+      typeData(active, '\x7f');
+    }
+  });
+
+  var KEYDOWN = { Enter: 'ENTER', Tab: 'TAB', Escape: 'ESC', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
+    ArrowUp: 'UP', ArrowDown: 'DOWN', Home: 'HOME', End: 'END', PageUp: 'PGUP', PageDown: 'PGDN',
+    Delete: 'DEL', Insert: 'INS' };
+  onField('keydown', function (e) {
+    if (!active || e.isComposing || e.metaKey || e.key === 'Unidentified' || e.key === 'Process') return;
+    var data = null;
+    var tok = KEYDOWN[e.key] || (/^F([1-9]|1[0-2])$/.test(e.key) ? e.key : '');
+    if (tok === 'TAB' && e.shiftKey) data = '\x1b[Z';
+    else if (tok) data = keySequence(tok, { ctrl: e.ctrlKey, alt: e.altKey });
+    else if (e.key === 'Backspace' && !kbd.selectionEnd) data = applyMods(e.altKey ? '\x1b\x7f' : '\x7f');
+    else if (e.key.length === 1 && e.ctrlKey !== e.altKey && !e.getModifierState('AltGraph')) {
+      if (!desktopKeys(e)) return;              // Ctrl+Shift+C copied
+      if (e.ctrlKey && e.key.toLowerCase() === 'v') return; // the browser pastes
+      data = e.ctrlKey ? ctrlChar(e.key) : '\x1b' + e.key;
+    }
+    if (data === null) return;
+    e.preventDefault();
+    if (active.connected) send(active, data); else typeData(active, data);
+    resetField(tok === 'ENTER');
+  });
 
   // Tap handling that keeps the on-screen keyboard open.
   function onTap(el, action) {
@@ -489,6 +586,7 @@
     (rows || []).forEach(function (row) {
       var r = document.createElement('div');
       r.className = 'hs-keyrow';
+      r.style.flexGrow = row.length; // equal keys when the rows share one line
       row.forEach(function (tok) {
         var up = String(tok).toUpperCase();
         var special = LABELS[up] || LETTER[up] || TILDE[up];
@@ -510,6 +608,14 @@
 
   // ---------- Clipboard ----------
   function fallbackCopy(text) {
+    // Through the copy event: the focus, and with it the on-screen keyboard, stays put.
+    var done = false;
+    var onCopy = function (e) { e.clipboardData.setData('text/plain', text); e.preventDefault(); e.stopPropagation(); done = true; };
+    document.addEventListener('copy', onCopy, true);
+    try { document.execCommand('copy'); } catch (e) { /* try the next way */ }
+    document.removeEventListener('copy', onCopy, true);
+    if (done) return true;
+    var focused = document.activeElement;
     var ta = document.createElement('textarea');
     ta.value = text; ta.setAttribute('readonly', '');
     ta.style.position = 'fixed'; ta.style.opacity = '0';
@@ -517,6 +623,7 @@
     var ok = false;
     try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
     document.body.removeChild(ta);
+    if (focused && focused.focus) focused.focus({ preventScroll: true });
     return ok;
   }
   function copyText(text) {
@@ -567,6 +674,7 @@
   var pendingLines = 0, flushQueued = false;
   function scrollLinesRemote(lines) {
     if (!active || !active.connected || !lines) return;
+    if (sel) clearSelection(); // it marks a place on the screen, not the text that now moves away
     pendingLines += lines;
     if (flushQueued) return;
     flushQueued = true;
@@ -661,6 +769,7 @@
 
   termHost.addEventListener('touchstart', function (e) {
     if (lp) { clearTimeout(lp.timer); lp = null; }
+    drag = null; anchor = null; // a new touch never continues the previous one
     if (!active || e.touches.length !== 1 || selbar.contains(e.target) || scrollEl.contains(e.target)) return;
     if (e.target === hStart || e.target === hEnd) {
       drag = e.target === hStart ? 'start' : 'end';
@@ -739,7 +848,8 @@
       clearTimeout(lp.timer);
       if (!lp.moved && !lp.fired && !lp.stopTap && active) {
         // A plain tap: clear a selection, otherwise focus the terminal (opens the keyboard).
-        if (sel) clearSelection(); else active.term.focus();
+        if (sel) clearSelection();
+        else if (!mobileLayout || !document.body.classList.contains('hs-kbd-open')) reopenKeyboard();
       }
       lp = null;
     }
@@ -779,6 +889,33 @@
     copyText(s).then(function (ok) { toast(ok ? 'Copied' : 'Copy failed'); });
     clearSelection();
   });
+  // Paste: straight from the clipboard where the browser allows it. The HA app usually does not,
+  // so there a normal text field opens, where Android's own long-press "Paste" works.
+  var pasteBox = $('hs-paste'), pasteArea = $('hs-paste-area');
+  function pasteText(text) {
+    if (!text || !active) return;
+    resetField();
+    active.term.paste(text);
+  }
+  function closePaste() { pasteBox.classList.remove('open'); pasteArea.value = ''; focusTerm(); }
+  onTap($('hs-sel-paste'), async function () {
+    clearSelection();
+    var text = null;
+    try { text = await navigator.clipboard.readText(); } catch (e) { /* not allowed here */ }
+    if (text) { pasteText(text); return; }
+    pasteArea.value = '';
+    pasteBox.classList.add('open');
+    pasteArea.focus();
+  });
+  onTap($('hs-paste-insert'), function () { var text = pasteArea.value; closePaste(); pasteText(text); });
+  onTap($('hs-paste-cancel'), closePaste);
+  pasteArea.addEventListener('paste', function (e) { // no need to tap Insert as well
+    var text = e.clipboardData && e.clipboardData.getData('text/plain');
+    if (!text) return;
+    e.preventDefault();
+    closePaste();
+    pasteText(text);
+  });
   onTap($('hs-sel-all'), function () {
     var t = active.term;
     sel = { s: { c: 0, r: 0 }, e: { c: t.cols - 1, r: t.buffer.active.length - 1 } };
@@ -796,7 +933,7 @@
     $('hs-textview').classList.add('open');
     area.scrollTop = area.scrollHeight;
   });
-  onTap($('hs-textview-close'), function () { $('hs-textview').classList.remove('open'); active.term.focus(); });
+  onTap($('hs-textview-close'), function () { $('hs-textview').classList.remove('open'); focusTerm(); });
   onTap($('hs-textview-copyall'), function () {
     copyText($('hs-textview-area').value).then(function (ok) { toast(ok ? 'Copied all' : 'Copy failed'); });
   });
@@ -1043,8 +1180,9 @@
     $('hs-settings-error').textContent = '';
     panel.classList.add('open');
     if (active) active.term.blur();
+    kbd.blur();
   }
-  function closeSettings() { panel.classList.remove('open'); draft = null; if (active) active.term.focus(); }
+  function closeSettings() { panel.classList.remove('open'); draft = null; focusTerm(); }
   function cancelSettings() {
     applyTheme(settings.theme);
     renderKeys(settings.keys);
@@ -1079,10 +1217,8 @@
   onTap($('hs-new'), function () { if (menu.classList.contains('open')) closeMenu(); else openMenu(); });
   // ⌨ also resets the keyboard's input state, in case it ever gets stuck.
   onTap($('hs-kbd'), function () {
-    if (!active) return;
-    var ta = active.pane.querySelector('.xterm-helper-textarea');
-    if (ta && document.activeElement === ta) { ta.blur(); setTimeout(function () { active.term.focus(); }, 50); }
-    else active.term.focus();
+    resetField();
+    reopenKeyboard();
   });
 
   // ---------- Start ----------
