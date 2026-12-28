@@ -44,7 +44,8 @@
   }
 
   var termHost = $('hs-term');
-  var kbd = $('hs-input');
+  var kbdFields = [$('hs-input'), $('hs-input-2')];
+  var kbd = kbdFields[0]; // the field in use, see resetField
   var tabs = [];
   var active = null;
   var toastTimer = null;
@@ -468,9 +469,19 @@
   // mobile we use our own field and send every change at once: what disappeared from the end of
   // the field is deleted with backspaces, what is new is typed.
   var sent = ''; // the field's text as far as the shell has received it
+  // Start with an empty field. Keyboards keep their own copy of the text and may later put a word
+  // in the wrong place if the field is emptied under them (seen with Samsung Keyboard), so change
+  // over to a second, empty field instead: for the keyboard that is a new start, and it stays open.
   function resetField() {
     sent = '';
-    if (kbd.value) kbd.value = '';
+    if (!kbd.value) return;
+    var used = kbd;
+    if (document.activeElement === used) {
+      kbd = kbdFields[used === kbdFields[0] ? 1 : 0];
+      kbd.value = '';
+      kbd.focus({ preventScroll: true });
+    }
+    used.value = '';
   }
   function focusTerm() {
     if (!active) return;
@@ -487,10 +498,16 @@
     var on = document.activeElement === kbd;
     tabs.forEach(function (t) { t.term.options.cursorInactiveStyle = on ? 'block' : 'outline'; });
   }
-  kbd.addEventListener('focus', showCursorFocus);
-  kbd.addEventListener('blur', showCursorFocus);
+  // Listens on both fields; the one not in use only reports leftovers of its last word.
+  function onField(type, handler) {
+    kbdFields.forEach(function (f) {
+      f.addEventListener(type, function (e) { if (f === kbd) handler(e); });
+    });
+  }
+  onField('focus', showCursorFocus);
+  onField('blur', showCursorFocus);
 
-  kbd.addEventListener('input', function (e) {
+  onField('input', function (e) {
     var before = Array.from(sent), now = Array.from(kbd.value), same = 0;
     while (same < before.length && same < now.length && before[same] === now[same]) same++;
     var gone = before.length - same, text = now.slice(same).join('');
@@ -507,7 +524,7 @@
     if (modified || /\n/.test(text) || (!e.isComposing && kbd.value.length > 500)) resetField();
   });
 
-  kbd.addEventListener('paste', function (e) {
+  onField('paste', function (e) {
     var text = e.clipboardData && e.clipboardData.getData('text/plain');
     if (!text || !active) return;
     e.preventDefault();
@@ -515,7 +532,7 @@
   });
 
   // Nothing (left) in the field: the keyboard cannot delete there, but the shell can.
-  kbd.addEventListener('beforeinput', function (e) {
+  onField('beforeinput', function (e) {
     if (e.inputType === 'deleteContentBackward' && !kbd.value && active) {
       e.preventDefault();
       typeData(active, '\x7f');
@@ -525,7 +542,7 @@
   var KEYDOWN = { Enter: 'ENTER', Tab: 'TAB', Escape: 'ESC', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
     ArrowUp: 'UP', ArrowDown: 'DOWN', Home: 'HOME', End: 'END', PageUp: 'PGUP', PageDown: 'PGDN',
     Delete: 'DEL', Insert: 'INS' };
-  kbd.addEventListener('keydown', function (e) {
+  onField('keydown', function (e) {
     if (!active || e.isComposing || e.metaKey || e.key === 'Unidentified' || e.key === 'Process') return;
     var data = null;
     var tok = KEYDOWN[e.key] || (/^F([1-9]|1[0-2])$/.test(e.key) ? e.key : '');
