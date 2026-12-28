@@ -10,7 +10,9 @@
 - Fix: after selecting text, the next swipe extended the selection instead of scrolling
 - Landscape with the keyboard open: the tab bar hides and all keys share one line, which leaves
   room for several lines of the terminal
-- Fix: swiping did nothing in programs at the end of a pipe (e.g. `git log | less`)
+- Fix: swiping did nothing in `less`: the full version is now included, and programs at the
+  end of a pipe (e.g. `git log | less`) are recognised
+- Scrolling clears a selection, which used to stay in place while the text moved
 - Copy keeps the keyboard open, and the selection bubble has a Paste button
 
 ## 0.4.2

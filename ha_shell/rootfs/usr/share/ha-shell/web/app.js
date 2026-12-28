@@ -674,6 +674,7 @@
   var pendingLines = 0, flushQueued = false;
   function scrollLinesRemote(lines) {
     if (!active || !active.connected || !lines) return;
+    if (sel) clearSelection(); // it marks a place on the screen, not the text that now moves away
     pendingLines += lines;
     if (flushQueued) return;
     flushQueued = true;
@@ -908,6 +909,13 @@
   });
   onTap($('hs-paste-insert'), function () { var text = pasteArea.value; closePaste(); pasteText(text); });
   onTap($('hs-paste-cancel'), closePaste);
+  pasteArea.addEventListener('paste', function (e) { // no need to tap Insert as well
+    var text = e.clipboardData && e.clipboardData.getData('text/plain');
+    if (!text) return;
+    e.preventDefault();
+    closePaste();
+    pasteText(text);
+  });
   onTap($('hs-sel-all'), function () {
     var t = active.term;
     sel = { s: { c: 0, r: 0 }, e: { c: t.cols - 1, r: t.buffer.active.length - 1 } };
