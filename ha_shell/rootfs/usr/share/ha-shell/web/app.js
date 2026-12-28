@@ -472,9 +472,11 @@
   // Start with an empty field. Keyboards keep their own copy of the text and may later put a word
   // in the wrong place if the field is emptied under them (seen with Samsung Keyboard), so change
   // over to a second, empty field instead: for the keyboard that is a new start, and it stays open.
-  function resetField() {
+  // After Enter this is needed even for an empty field: the keyboard believes it now holds a
+  // line break and would be off by one character from then on.
+  function resetField(always) {
     sent = '';
-    if (!kbd.value) return;
+    if (!kbd.value && !always) return;
     var used = kbd;
     if (document.activeElement === used) {
       kbd = kbdFields[used === kbdFields[0] ? 1 : 0];
@@ -557,7 +559,7 @@
     if (data === null) return;
     e.preventDefault();
     if (active.connected) send(active, data); else typeData(active, data);
-    resetField();
+    resetField(tok === 'ENTER');
   });
 
   // Tap handling that keeps the on-screen keyboard open.
